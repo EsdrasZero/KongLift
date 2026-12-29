@@ -34,8 +34,10 @@ A step-by-step guide in Portuguese, including how to check the SHA-256, is in [d
 ## How to use
 
 1. **Import a plan.** Tap "Importar plano" and pick an HTML file. Start from
-   [amostras/modelo_plano.html](amostras/modelo_plano.html) or try the full sample
-   [amostras/treino_readaptacao.html](amostras/treino_readaptacao.html). The format, the validation rules, every error
+   [amostras/modelo_plano.html](amostras/modelo_plano.html) or try the full sample plan (4 sessions per week,
+   upper/lower split, 6-week cycle): download
+   [treino_readaptacao.html](https://github.com/EsdrasZero/KongLift/releases/download/v1.0.0/treino_readaptacao.html)
+   from the v1.0.0 release straight to your phone. The format, the validation rules, every error
    message and a ready-to-use prompt for asking an AI to write a plan are in
    [docs/FORMATO_DO_PLANO.md](docs/FORMATO_DO_PLANO.md) (Portuguese).
 2. **Train.** Open a workout and tick each exercise as you finish it. Every tap is saved immediately; if the app is

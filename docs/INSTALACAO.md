@@ -53,6 +53,10 @@ As regras, os prazos e as opções para quem instala estão na página oficial:
 2. Abra o KongLift e toque em **Importar plano**.
 3. Escolha o arquivo. O app mostra quantos treinos e exercícios foram carregados.
 
+Para experimentar o app sem montar um plano, baixe direto no celular o plano de exemplo (4 sessões por semana, divisão
+superiores/inferiores, ciclo de 6 semanas), anexado à versão 1.0.0:
+<https://github.com/EsdrasZero/KongLift/releases/download/v1.0.0/treino_readaptacao.html>.
+
 Para montar o seu próprio plano, use o modelo [`amostras/modelo_plano.html`](../amostras/modelo_plano.html). As regras
 do formato e um prompt pronto para pedir um plano a uma IA estão em [FORMATO_DO_PLANO.md](FORMATO_DO_PLANO.md).
 
