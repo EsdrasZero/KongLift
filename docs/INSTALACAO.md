@@ -54,20 +54,79 @@ As regras, os prazos e as opções para quem instala estão na página oficial:
 3. Escolha o arquivo. O app mostra quantos treinos e exercícios foram carregados.
 
 Para experimentar o app sem montar um plano, baixe direto no celular o plano de exemplo (4 sessões por semana, divisão
-superiores/inferiores, ciclo de 6 semanas), anexado à versão 1.0.0:
-<https://github.com/EsdrasZero/KongLift/releases/download/v1.0.0/treino_readaptacao.html>.
+superiores/inferiores, ciclo de 6 semanas), anexado à versão mais recente:
+<https://github.com/EsdrasZero/KongLift/releases/latest/download/treino_readaptacao.html>.
 
 Para montar o seu próprio plano, use o modelo [`amostras/modelo_plano.html`](../amostras/modelo_plano.html). As regras
 do formato e um prompt pronto para pedir um plano a uma IA estão em [FORMATO_DO_PLANO.md](FORMATO_DO_PLANO.md).
 
+## 5. Fazer backup dos dados
+
+A partir da versão 1.1.0, o botão **Backup** da tela inicial abre a tela de backup.
+
+### Exportar
+
+1. Toque em **Backup** e depois em **Exportar backup**.
+2. O Android abre a tela de salvar arquivo. Escolha a pasta (por exemplo, Download) e confirme o nome sugerido,
+   `konglift-backup-AAAA-MM-DD.json`.
+3. O app avisa quando o arquivo foi gravado. Se você cancelar, nada é gravado.
+
+O arquivo contém tudo: plano, ciclo de semanas, histórico e o treino em andamento. O app continua sem pedir permissão de
+armazenamento: ele só grava no lugar que você escolheu.
+
+Se você escolher um arquivo que já existe, o Android o substitui. Se a gravação falhar, o app não apaga um arquivo que já
+tinha conteúdo e avisa que ele pode estar incompleto; ele só remove o arquivo que acabou de criar se ainda estiver vazio.
+
+### Onde guardar
+
+- **Exporte antes de desinstalar, limpar os dados do app ou trocar de celular.** Essas ações apagam os dados e as cópias
+  de segurança internas; só o arquivo exportado sobrevive.
+- **Guarde uma cópia fora do celular**, num computador ou num serviço de nuvem de sua escolha. Um arquivo que fica só na
+  pasta Download se perde junto com o aparelho.
+- **O arquivo não é criptografado.** É um JSON legível com o seu plano e o seu histórico de treinos. Trate-o como
+  qualquer arquivo pessoal. O SHA-256 que vai dentro dele detecta arquivo danificado ou cortado, mas não é uma assinatura
+  e não impede que alguém o altere de propósito.
+
+### Restaurar
+
+1. Toque em **Backup** e depois em **Restaurar backup**.
+2. Escolha o arquivo `.json`. Todos os arquivos aparecem para seleção; o app confere o conteúdo e recusa, com uma mensagem
+   específica, o que não for um backup válido do KongLift, sem alterar nada.
+3. O app mostra os dados de hoje e os do backup (nome do plano, número de sessões e data da exportação). Confirme em
+   **Substituir dados**.
+
+A restauração substitui **todos** os dados atuais. Antes, o app guarda uma cópia de segurança dos dados atuais no
+armazenamento interno (as três mais recentes são mantidas).
+
+### Desfazer a última restauração
+
+Quando existe uma cópia de segurança, a tela de backup mostra **Desfazer última restauração**, que volta aos dados
+guardados na cópia mais recente. Os dados atuais também são copiados antes, então desfazer pode ser desfeito. Depois de
+limpar os dados do app não há cópia, e a opção não aparece.
+
+### Se o app não conseguir ler os dados
+
+Se os dados salvos estiverem danificados, o app mostra uma tela de erro e não grava nada. Para recuperar:
+
+1. Toque em **Guardar cópia e recomeçar**. Os dados ilegíveis ficam guardados num arquivo separado dentro do app, e o app
+   recomeça vazio.
+2. Abra **Backup → Restaurar backup** e escolha o seu backup exportado mais recente.
+
+A restauração não é oferecida na própria tela de erro.
+
 ## Atualizar para uma versão nova
 
-Instale o APK da versão nova por cima da atual: o plano, o histórico e o ciclo de semanas são mantidos.
-**Não desinstale antes**: desinstalar, ou limpar os dados do app, apaga tudo, e não há backup em nuvem.
+Instale o APK da versão nova por cima da atual: o plano, o histórico e o ciclo de semanas são mantidos. Na atualização
+da 1.0.0 para a 1.1.0 não é preciso fazer nada além de instalar. A partir da 1.1.0, exporte um backup antes de atualizar,
+por precaução.
+
+**Não desinstale antes**: desinstalar, ou limpar os dados do app, apaga tudo, e não há backup em nuvem. Só um backup
+exportado por você permite recuperar os dados.
 
 Se o Android disser que o app não pode ser atualizado ou que o pacote é incompatível com o instalado, o APK novo foi
 assinado com outra chave. Não desinstale; fale com quem enviou o arquivo.
 
 ## Desinstalar
 
-Desinstale pelas configurações do Android, como qualquer outro app. Os dados do KongLift são apagados junto.
+Desinstale pelas configurações do Android, como qualquer outro app. Os dados do KongLift e as cópias de segurança
+internas são apagados junto. Se quiser guardar o histórico, exporte um backup antes.

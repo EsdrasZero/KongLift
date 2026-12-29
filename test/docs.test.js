@@ -190,3 +190,28 @@ test('package.json expõe o comando validar sem dependência nova', () => {
   assert.deepEqual(Object.keys(pkg.devDependencies), ['jsdom']);
   assert.equal(pkg.dependencies, undefined);
 });
+
+const SAMPLE_LINK = 'https://github.com/EsdrasZero/KongLift/releases/latest/download/treino_readaptacao.html';
+
+test('plano de exemplo é linkado pelo asset do Release mais recente, sem versão fixa', () => {
+  for (const path of ['README.md', 'docs/INSTALACAO.md']) {
+    assert.ok(read(path).includes(SAMPLE_LINK), path);
+    assert.doesNotMatch(read(path), /releases\/download\/v\d/, path);
+  }
+  assert.match(read('README.md'), /Every Release must have \*\*two assets\*\*: the APK and the sample plan/);
+});
+
+test('documentação do backup confere com a interface e com as limitações', () => {
+  const app = read('app/src/main/assets/app.js');
+  const readme = read('README.md');
+  const install = read('docs/INSTALACAO.md');
+  assert.doesNotMatch(readme, /No export or backup/i);
+  for (const label of ['Backup', 'Exportar backup', 'Restaurar backup', 'Desfazer última restauração', 'Guardar cópia e recomeçar', 'Substituir dados']) {
+    assert.ok(app.includes(`'${label}'`), `rótulo ausente no app: ${label}`);
+    assert.ok(install.includes(`**${label}**`), `rótulo ausente na INSTALACAO.md: ${label}`);
+  }
+  for (const text of [readme, install]) {
+    assert.match(text, /not encrypted|não é criptografado/);
+    assert.match(text, /Guardar cópia e recomeçar[\s\S]{0,200}Restaurar backup/);
+  }
+});
