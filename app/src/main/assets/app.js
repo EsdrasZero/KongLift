@@ -18,6 +18,7 @@ import {
   createBackup,
   hasBackupContent,
   readBackup,
+  readSafetyCopy,
   selectBackupIO,
   summarizeState,
 } from './backup.js';
@@ -643,6 +644,37 @@ export function createApp({
             'Restaurar backup',
           ),
         ),
+        undoCard(),
+      ),
+    );
+  }
+
+  function latestSafetyCopyOrNull() {
+    try {
+      return storage.latestSafetyCopy();
+    } catch {
+      return null;
+    }
+  }
+
+  const formatMoment = (timestamp) => `${shortDate.format(timestamp)} às ${clockTime.format(timestamp)}`;
+
+  function undoCard() {
+    const copy = latestSafetyCopyOrNull();
+    if (!copy) return null;
+    return el(
+      'section',
+      { className: 'card backup-card backup-card-danger', 'data-section': 'undo' },
+      el('h2', { className: 'card-title' }, 'Desfazer última restauração'),
+      el(
+        'p',
+        { className: 'muted' },
+        `Volta aos dados guardados na cópia de segurança de ${formatMoment(copy.timestamp)}. Os dados atuais também são copiados antes.`,
+      ),
+      el(
+        'button',
+        { type: 'button', className: 'btn btn-danger-outline btn-block', 'data-action': 'undo-restore', onClick: onUndoRestore },
+        'Desfazer última restauração',
       ),
     );
   }
@@ -666,16 +698,64 @@ export function createApp({
     }
   }
 
-  function restoreComparison(backup) {
-    const exportedAt = `${shortDate.format(backup.exportedAt)} às ${clockTime.format(backup.exportedAt)}`;
+  function comparison(label, incoming, momentLabel, moment) {
     return el(
       'div',
       { className: 'restore-compare' },
       el('p', { className: 'compare-title' }, 'Hoje'),
       summaryFacts(summarizeState(state)),
-      el('p', { className: 'compare-title' }, 'Backup'),
-      summaryFacts(summarizeState(backup.state), fact('Exportado em', exportedAt)),
+      el('p', { className: 'compare-title' }, label),
+      summaryFacts(summarizeState(incoming), fact(momentLabel, formatMoment(moment))),
     );
+  }
+
+  async function replaceStateAfterConfirmation({ dialog, incoming, fail, successPrefix }) {
+    if (!(await confirmDialog({ ...dialog, destructive: true }))) return;
+    try {
+      storage.replaceAll(incoming, now());
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    state = incoming;
+    render();
+    const summary = summarizeState(state);
+    showNotice(
+      `${successPrefix}: ${summary.planTitle ? `plano “${summary.planTitle}”` : 'sem plano'}, ${plural(summary.sessions, 'sessão', 'sessões')} no histórico.`,
+    );
+  }
+
+  async function onUndoRestore() {
+    if (backupBusy) return;
+    backupBusy = true;
+    hideNotice();
+    const fail = (error) =>
+      showNotice(`Não foi possível desfazer a restauração. ${describeError(error)} Nenhum dado foi alterado.`, 'error');
+    try {
+      let copy;
+      let incoming;
+      try {
+        copy = storage.latestSafetyCopy();
+        if (!copy) throw new BackupFormatError('Não há cópia de segurança neste aparelho.');
+        incoming = readSafetyCopy(copy.raw);
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      await replaceStateAfterConfirmation({
+        dialog: {
+          title: 'Desfazer última restauração?',
+          message: 'Os dados atuais serão substituídos pela cópia de segurança mais recente. Antes, os dados atuais também serão copiados, então esta ação pode ser desfeita.',
+          details: comparison('Cópia', incoming, 'Guardada em', copy.timestamp),
+          confirmLabel: 'Desfazer restauração',
+        },
+        incoming,
+        fail,
+        successPrefix: 'Restauração desfeita',
+      });
+    } finally {
+      backupBusy = false;
+    }
   }
 
   async function restoreFile(file) {
@@ -695,26 +775,17 @@ export function createApp({
         fail(error);
         return;
       }
-      const confirmed = await confirmDialog({
-        title: 'Restaurar backup?',
-        message: 'Todos os dados atuais serão substituídos pelos do backup. Uma cópia dos dados atuais será guardada no armazenamento interno do app.',
-        details: restoreComparison(backup),
-        confirmLabel: 'Substituir dados',
-        destructive: true,
+      await replaceStateAfterConfirmation({
+        dialog: {
+          title: 'Restaurar backup?',
+          message: 'Todos os dados atuais serão substituídos pelos do backup. Uma cópia dos dados atuais será guardada no armazenamento interno do app.',
+          details: comparison('Backup', backup.state, 'Exportado em', backup.exportedAt),
+          confirmLabel: 'Substituir dados',
+        },
+        incoming: backup.state,
+        fail,
+        successPrefix: 'Backup restaurado',
       });
-      if (!confirmed) return;
-      try {
-        storage.replaceAll(backup.state, now());
-      } catch (error) {
-        fail(error);
-        return;
-      }
-      state = backup.state;
-      render();
-      const summary = summarizeState(state);
-      showNotice(
-        `Backup restaurado: ${summary.planTitle ? `plano “${summary.planTitle}”` : 'sem plano'}, ${plural(summary.sessions, 'sessão', 'sessões')} no histórico.`,
-      );
     } finally {
       backupBusy = false;
     }

@@ -158,6 +158,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 .btn-secondary:active { border-color: var(--text-muted); }
 .btn-danger { background: var(--alert); color: var(--on-accent); }
 .btn-danger:active { opacity: 0.8; }
+.btn-danger-outline { background: var(--surface); color: var(--alert); border-color: var(--alert); }
+.btn-danger-outline:active { opacity: 0.8; }
 .btn-on-dark { min-height: 40px; padding: 8px 14px; background: var(--surface); color: var(--text); border-color: var(--line); }
 
 .workout-header { display: flex; flex-direction: column; gap: 6px; }

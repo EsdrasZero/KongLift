@@ -95,6 +95,18 @@ export async function readBackup(bytes, digest) {
   return { state, exportedAt: Date.parse(envelope.exportedAt), appVersion: envelope.appVersion };
 }
 
+export function readSafetyCopy(raw) {
+  let state;
+  try {
+    state = migrateState(JSON.parse(raw));
+  } catch {
+    throw new BackupFormatError('A cópia de segurança não é um JSON válido.');
+  }
+  const problem = findSchemaProblem(state);
+  if (problem) throw new BackupFormatError(`A cópia de segurança é inválida: ${problem}.`);
+  return state;
+}
+
 export function createBrowserBackupIO(win) {
   return {
     async exportBackup(name, content) {

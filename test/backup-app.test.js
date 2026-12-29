@@ -320,3 +320,142 @@ test('conteúdo hostil do backup aparece como texto na confirmação e na tela',
   assert.equal(env.window.__pwned, undefined);
   env.window.close();
 });
+
+const undoButton = (document) => document.querySelector('[data-action="undo-restore"]');
+
+async function restoreV1(env) {
+  selectBackupFile(env.window, readBackupV1());
+  await readConfirmation(env.document);
+  await answerDialog(env.document, 'confirm');
+  await waitFor(() => /Backup restaurado/.test(noticeText(env.document)));
+}
+
+async function undoAndConfirm(env) {
+  undoButton(env.document).click();
+  const comparison = await readConfirmation(env.document);
+  const message = await answerDialog(env.document, 'confirm');
+  await waitFor(() => /Restauração desfeita/.test(noticeText(env.document)));
+  return { comparison, message };
+}
+
+test('desfazer: só aparece com cópia, volta ao estado anterior e é reversível', async () => {
+  const clock = createClock();
+  const env = await bootWithHistory({ clock });
+  const original = env.rawState();
+  openBackup(env);
+  assert.equal(undoButton(env.document), null);
+
+  await restoreV1(env);
+  const restored = env.rawState();
+  assert.ok(undoButton(env.document));
+  assert.match(env.document.querySelector('[data-section="undo"]').textContent, /cópia de segurança de 29\/12\/2026 às 08:00/);
+
+  clock.advanceMinutes(5);
+  const first = await undoAndConfirm(env);
+  assert.match(first.comparison, /^HojePlanoPlano antigo v1Histórico2 sessõesCópiaPlano.+Histórico1 sessãoGuardada em29\/12\/2026 às 08:00$/);
+  assert.match(first.message, /esta ação pode ser desfeita/);
+  assert.equal(env.rawState(), original);
+  assert.match(noticeText(env.document), /Restauração desfeita: plano “.+”, 1 sessão no histórico\./);
+  assert.equal(env.window.localStorage.getItem(`${SAFETY_COPY_KEY_PREFIX}${clock.now()}`), restored);
+
+  clock.advanceMinutes(5);
+  const second = await undoAndConfirm(env);
+  assert.match(second.comparison, /CópiaPlanoPlano antigo v1Histórico2 sessõesGuardada em29\/12\/2026 às 08:05$/);
+  assert.deepEqual(persisted(env), JSON.parse(restored));
+  assert.equal(safetyKeys(env.window).length, 3);
+  env.window.close();
+});
+
+test('desfazer: cancelar não altera nada nem cria cópia', async () => {
+  const env = await bootWithHistory();
+  openBackup(env);
+  await restoreV1(env);
+  const raw = env.rawState();
+  const keys = safetyKeys(env.window);
+  undoButton(env.document).click();
+  await readConfirmation(env.document);
+  await answerDialog(env.document, 'cancel');
+  await settle();
+  assert.equal(env.rawState(), raw);
+  assert.deepEqual(safetyKeys(env.window), keys);
+  env.window.close();
+});
+
+test('desfazer: cópia inválida é recusada sem alterar nada', async () => {
+  const env = await bootWithHistory();
+  openBackup(env);
+  await restoreV1(env);
+  const raw = env.rawState();
+  const [key] = safetyKeys(env.window);
+  env.window.localStorage.setItem(key, JSON.stringify({ schemaVersion: 2, plan: null, activeSession: null, history: 'x' }));
+  undoButton(env.document).click();
+  await waitFor(() => env.document.getElementById('notice').getAttribute('role') === 'alert');
+  assert.match(noticeText(env.document), /Não foi possível desfazer a restauração\. A cópia de segurança é inválida: histórico.*Nenhum dado foi alterado\./);
+  assert.equal(env.document.querySelector('.overlay'), null);
+  assert.equal(env.rawState(), raw);
+  assert.deepEqual(safetyKeys(env.window), [key]);
+  env.window.close();
+});
+
+test('desfazer: cópia gravada em esquema v1 passa pela migração', async () => {
+  const v1Raw = JSON.stringify(JSON.parse(readBackupV1()).state);
+  const env = bootApp({ raw: v1Raw });
+  assert.equal(env.loaded.status, 'ok');
+  env.window.history.back();
+  await waitFor(() => env.window.location.hash === '#/');
+  openBackup(env);
+  const exporter = await bootWithHistory();
+  const { content } = await exportFrom(exporter);
+  exporter.window.close();
+  selectBackupFile(env.window, content);
+  await readConfirmation(env.document);
+  await answerDialog(env.document, 'confirm');
+  await waitFor(() => /Backup restaurado/.test(noticeText(env.document)));
+  assert.equal(env.window.localStorage.getItem(safetyKeys(env.window)[0]), v1Raw);
+  await undoAndConfirm(env);
+  const state = persisted(env);
+  assert.equal(state.schemaVersion, 2);
+  assert.equal(state.plan.title, 'Plano antigo v1');
+  assert.equal(state.plan.cycle, null);
+  env.window.close();
+});
+
+test('desfazer pela ponte Android: falha de gravação não altera estado nem cópias; depois funciona', async () => {
+  const bridge = createFakeBridge();
+  const clock = createClock();
+  const env = await bootWithHistory({ bridge, clock });
+  const original = bridge.content;
+  openBackup(env);
+  await restoreV1(env);
+  const restored = bridge.content;
+  const copies = [...bridge.safetyCopies];
+  const save = bridge.save;
+  bridge.save = () => false;
+  undoButton(env.document).click();
+  await readConfirmation(env.document);
+  await answerDialog(env.document, 'confirm');
+  await waitFor(() => env.document.getElementById('notice').getAttribute('role') === 'alert');
+  assert.match(noticeText(env.document), /Não foi possível desfazer a restauração\. Não foi possível gravar os dados no aparelho\./);
+  assert.equal(bridge.content, restored);
+  assert.deepEqual([...bridge.safetyCopies], copies);
+
+  bridge.save = save;
+  await undoAndConfirm(env);
+  assert.equal(bridge.content, original);
+  assert.equal(bridge.safetyCopies.size, 2);
+  env.window.close();
+});
+
+test('desfazer: falha ao ler a cópia esconde a opção', async () => {
+  const bridge = createFakeBridge();
+  const env = await bootWithHistory({ bridge });
+  openBackup(env);
+  await restoreV1(env);
+  assert.ok(undoButton(env.document));
+  bridge.loadLatestSafetyCopy = () => JSON.stringify({ error: 'IOException' });
+  env.window.history.back();
+  await waitFor(() => env.window.location.hash === '#/');
+  openBackup(env);
+  assert.equal(undoButton(env.document), null);
+  env.window.close();
+});

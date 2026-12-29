@@ -12,6 +12,7 @@ import {
   backupFileName,
   createBackup,
   readBackup,
+  readSafetyCopy,
   hasBackupContent,
   createBrowserBackupIO,
   createBridgeBackupIO,
@@ -25,6 +26,7 @@ import {
   SAFETY_COPY_KEY_PREFIX,
   StorageBlockedError,
   StorageWriteError,
+  StorageUnavailableError,
 } from '../app/src/main/assets/storage.js';
 import { createFakeBridge, readBackupV1, readSample } from './helpers.js';
 
@@ -276,15 +278,127 @@ test('substituir tudo guarda cópia do estado atual antes de gravar o novo', () 
   assert.deepEqual(JSON.parse(localStorage.getItem(STORAGE_KEY)), createEmptyState());
 });
 
-test('mantém só as três cópias mais recentes, também com relógio voltando', () => {
+test('mantém só as três cópias mais recentes; com relógio voltando, a nova cópia continua sendo a mais recente', () => {
   const localStorage = freshLocalStorage();
   const storage = createStorage({ backend: createLocalStorageBackend(localStorage) });
   storage.load();
   storage.save(createEmptyState());
   for (const stamp of [100, 200, 300, 400]) storage.replaceAll(createEmptyState(), stamp);
   assert.deepEqual(safetyKeys(localStorage), [200, 300, 400].map((stamp) => `${SAFETY_COPY_KEY_PREFIX}${stamp}`));
-  storage.replaceAll(createEmptyState(), 50);
-  assert.deepEqual(safetyKeys(localStorage), [300, 400, 50].map((stamp) => `${SAFETY_COPY_KEY_PREFIX}${stamp}`));
+  assert.equal(storage.replaceAll(createEmptyState(), 50), `${SAFETY_COPY_KEY_PREFIX}401`);
+  assert.deepEqual(safetyKeys(localStorage), [300, 400, 401].map((stamp) => `${SAFETY_COPY_KEY_PREFIX}${stamp}`));
+  assert.equal(storage.latestSafetyCopy().timestamp, 401);
+});
+
+function failingWriteBackend(localStorage) {
+  const backend = createLocalStorageBackend(localStorage);
+  return {
+    ...backend,
+    failWrites: false,
+    write(raw) {
+      if (this.failWrites) throw new StorageWriteError('Não foi possível gravar os dados no aparelho.');
+      backend.write(raw);
+    },
+  };
+}
+
+test('falha de gravação não elimina cópia anterior e descarta só a cópia recém-criada', () => {
+  const localStorage = freshLocalStorage();
+  const backend = failingWriteBackend(localStorage);
+  const storage = createStorage({ backend });
+  storage.load();
+  storage.save(createEmptyState());
+  for (const stamp of [100, 200, 300]) storage.replaceAll(createEmptyState(), stamp);
+  const before = Object.fromEntries(Object.entries(localStorage));
+  backend.failWrites = true;
+  assert.throws(() => storage.replaceAll(fullState(), 400), StorageWriteError);
+  assert.deepEqual(Object.fromEntries(Object.entries(localStorage)), before);
+  backend.failWrites = false;
+  storage.replaceAll(fullState(), 500);
+  assert.deepEqual(safetyKeys(localStorage), [200, 300, 500].map((stamp) => `${SAFETY_COPY_KEY_PREFIX}${stamp}`));
+});
+
+test('descarte das excedentes acontece só depois da gravação do novo estado', () => {
+  const localStorage = freshLocalStorage();
+  const backend = createLocalStorageBackend(localStorage);
+  const order = [];
+  const storage = createStorage({
+    backend: {
+      ...backend,
+      saveSafetyCopy: (stamp) => (order.push('copy'), backend.saveSafetyCopy(stamp)),
+      write: (raw) => (order.push('write'), backend.write(raw)),
+      pruneSafetyCopies: () => (order.push('prune'), backend.pruneSafetyCopies()),
+    },
+  });
+  storage.load();
+  storage.save(createEmptyState());
+  order.length = 0;
+  storage.replaceAll(createEmptyState(), 1);
+  assert.deepEqual(order, ['copy', 'write', 'prune']);
+});
+
+test('falha no descarte das excedentes não desfaz a substituição', () => {
+  const localStorage = freshLocalStorage();
+  const backend = createLocalStorageBackend(localStorage);
+  const storage = createStorage({
+    backend: {
+      ...backend,
+      pruneSafetyCopies() {
+        throw new Error('disco');
+      },
+    },
+  });
+  storage.load();
+  storage.save(createEmptyState());
+  assert.equal(storage.replaceAll(fullState(), 1), `${SAFETY_COPY_KEY_PREFIX}1`);
+  assert.deepEqual(JSON.parse(localStorage.getItem(STORAGE_KEY)), fullState());
+});
+
+test('cópia mais recente: ausente, presente e ignorando chaves estranhas', () => {
+  const localStorage = freshLocalStorage();
+  const storage = createStorage({ backend: createLocalStorageBackend(localStorage) });
+  assert.equal(storage.latestSafetyCopy(), null);
+  localStorage.setItem(`${SAFETY_COPY_KEY_PREFIX}abc`, 'x');
+  localStorage.setItem(`${SAFETY_COPY_KEY_PREFIX}10`, 'dez');
+  localStorage.setItem(`${SAFETY_COPY_KEY_PREFIX}9`, 'nove');
+  assert.deepEqual(storage.latestSafetyCopy(), { name: `${SAFETY_COPY_KEY_PREFIX}10`, timestamp: 10, raw: 'dez' });
+});
+
+test('ponte: leitura da cópia mais recente e envelopes malformados', () => {
+  const bridge = createFakeBridge({ content: JSON.stringify(createEmptyState()) });
+  const storage = createStorage({ backend: createBridgeBackend(bridge) });
+  storage.load();
+  assert.equal(storage.latestSafetyCopy(), null);
+  storage.replaceAll(fullState(), 5);
+  assert.deepEqual(storage.latestSafetyCopy(), {
+    name: 'state.pre-restore.5.json',
+    timestamp: 5,
+    raw: JSON.stringify(createEmptyState()),
+  });
+  for (const response of ['', 'null', '{}', '{"error":"IOException"}', '{"found":true,"name":"a","timestamp":"1","content":""}']) {
+    const broken = createStorage({ backend: createBridgeBackend({ loadLatestSafetyCopy: () => response }) });
+    assert.throws(() => broken.latestSafetyCopy(), StorageUnavailableError, response);
+  }
+});
+
+test('ponte: falha de gravação descarta só a cópia recém-criada', () => {
+  const bridge = createFakeBridge({ content: JSON.stringify(createEmptyState()) });
+  const storage = createStorage({ backend: createBridgeBackend(bridge) });
+  storage.load();
+  storage.replaceAll(fullState(), 1);
+  const copiesBefore = [...bridge.safetyCopies];
+  const contentBefore = bridge.content;
+  bridge.save = () => false;
+  assert.throws(() => storage.replaceAll(createEmptyState(), 2), StorageWriteError);
+  assert.deepEqual([...bridge.safetyCopies], copiesBefore);
+  assert.equal(bridge.content, contentBefore);
+});
+
+test('cópia de segurança passa pela migração e pela validação de esquema', () => {
+  const v1 = JSON.stringify({ schemaVersion: 1, plan: null, activeSession: null, history: [] });
+  assert.deepEqual(readSafetyCopy(v1), createEmptyState());
+  assert.throws(() => readSafetyCopy('{"schemaVersion":'), /não é um JSON válido/);
+  assert.throws(() => readSafetyCopy(JSON.stringify({ ...createEmptyState(), history: 'x' })), /cópia de segurança é inválida: histórico/);
 });
 
 test('sem estado atual não há cópia a guardar', () => {

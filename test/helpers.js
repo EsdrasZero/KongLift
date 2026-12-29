@@ -59,12 +59,31 @@ export function createFakeBridge({ content = null, failSaves = false, failLoad =
       this.content = null;
       return name;
     },
+    safetyStamps() {
+      return [...this.safetyCopies.keys()].map((name) => Number(/^state\.pre-restore\.(\d+)\.json$/.exec(name)[1])).sort((a, b) => b - a);
+    },
     saveSafetyCopy(timestamp) {
       if (this.failSaves) return null;
       if (this.content === null) return '';
-      const name = `state.pre-restore.${timestamp}.json`;
+      const [newest] = this.safetyStamps();
+      const stamp = newest === undefined ? Number(timestamp) : Math.max(Number(timestamp), newest + 1);
+      const name = `state.pre-restore.${stamp}.json`;
       this.safetyCopies.set(name, this.content);
       return name;
+    },
+    discardSafetyCopy(name) {
+      return this.safetyCopies.delete(name);
+    },
+    pruneSafetyCopies() {
+      for (const stamp of this.safetyStamps().slice(3)) this.safetyCopies.delete(`state.pre-restore.${stamp}.json`);
+      return true;
+    },
+    loadLatestSafetyCopy() {
+      if (this.failLoad) return JSON.stringify({ error: 'IOException' });
+      const [newest] = this.safetyStamps();
+      if (newest === undefined) return JSON.stringify({ found: false });
+      const name = `state.pre-restore.${newest}.json`;
+      return JSON.stringify({ found: true, name, timestamp: newest, content: this.safetyCopies.get(name) });
     },
   };
 }

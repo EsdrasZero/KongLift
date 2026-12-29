@@ -26,6 +26,17 @@ export class StorageUnavailableError extends Error {
   }
 }
 
+function safetyStampsNewestFirst(storage) {
+  const stamps = [];
+  for (let i = 0; i < storage.length; i += 1) {
+    const name = storage.key(i);
+    if (!name?.startsWith(SAFETY_COPY_KEY_PREFIX)) continue;
+    const stamp = Number(name.slice(SAFETY_COPY_KEY_PREFIX.length));
+    if (Number.isSafeInteger(stamp) && stamp >= 0) stamps.push(stamp);
+  }
+  return stamps.sort((a, b) => b - a);
+}
+
 export function createLocalStorageBackend(storage, key = STORAGE_KEY) {
   return {
     read: () => storage.getItem(key),
@@ -40,20 +51,25 @@ export function createLocalStorageBackend(storage, key = STORAGE_KEY) {
     saveSafetyCopy(timestamp) {
       const raw = storage.getItem(key);
       if (raw === null) return null;
-      const copyKey = `${SAFETY_COPY_KEY_PREFIX}${timestamp}`;
+      const [newest] = safetyStampsNewestFirst(storage);
+      const stamp = newest === undefined ? timestamp : Math.max(timestamp, newest + 1);
+      const copyKey = `${SAFETY_COPY_KEY_PREFIX}${stamp}`;
       storage.setItem(copyKey, raw);
-      const stamps = [];
-      for (let i = 0; i < storage.length; i += 1) {
-        const name = storage.key(i);
-        if (name?.startsWith(SAFETY_COPY_KEY_PREFIX) && name !== copyKey) {
-          stamps.push(Number(name.slice(SAFETY_COPY_KEY_PREFIX.length)));
-        }
-      }
-      stamps
-        .sort((a, b) => b - a)
-        .slice(SAFETY_COPIES_KEPT - 1)
-        .forEach((stamp) => storage.removeItem(`${SAFETY_COPY_KEY_PREFIX}${stamp}`));
       return copyKey;
+    },
+    discardSafetyCopy(name) {
+      if (name.startsWith(SAFETY_COPY_KEY_PREFIX)) storage.removeItem(name);
+    },
+    pruneSafetyCopies() {
+      safetyStampsNewestFirst(storage)
+        .slice(SAFETY_COPIES_KEPT)
+        .forEach((stamp) => storage.removeItem(`${SAFETY_COPY_KEY_PREFIX}${stamp}`));
+    },
+    readLatestSafetyCopy() {
+      const [newest] = safetyStampsNewestFirst(storage);
+      if (newest === undefined) return null;
+      const name = `${SAFETY_COPY_KEY_PREFIX}${newest}`;
+      return { name, timestamp: newest, raw: storage.getItem(name) };
     },
   };
 }
@@ -93,6 +109,30 @@ export function createBridgeBackend(bridge) {
       }
       return copyName.length > 0 ? copyName : null;
     },
+    discardSafetyCopy(name) {
+      bridge.discardSafetyCopy(name);
+    },
+    pruneSafetyCopies() {
+      bridge.pruneSafetyCopies();
+    },
+    readLatestSafetyCopy() {
+      let envelope;
+      try {
+        envelope = JSON.parse(bridge.loadLatestSafetyCopy());
+      } catch {
+        envelope = null;
+      }
+      if (envelope?.found === false) return null;
+      if (
+        envelope?.found !== true ||
+        typeof envelope.name !== 'string' ||
+        !Number.isSafeInteger(envelope.timestamp) ||
+        typeof envelope.content !== 'string'
+      ) {
+        throw new StorageUnavailableError('Não foi possível ler a cópia de segurança no aparelho.');
+      }
+      return { name: envelope.name, timestamp: envelope.timestamp, raw: envelope.content };
+    },
   };
 }
 
@@ -100,6 +140,14 @@ export function selectBackend(scope = globalThis) {
   return scope.AndroidStorage
     ? createBridgeBackend(scope.AndroidStorage)
     : createLocalStorageBackend(scope.localStorage);
+}
+
+function bestEffort(action) {
+  try {
+    action();
+  } catch {
+    return;
+  }
 }
 
 export function createStorage({ backend = selectBackend() } = {}) {
@@ -146,8 +194,18 @@ export function createStorage({ backend = selectBackend() } = {}) {
     if (problem) throw new Error(`Estado inválido não foi gravado: ${problem}.`);
     const raw = JSON.stringify(state);
     const safetyCopy = backend.saveSafetyCopy(timestamp);
-    backend.write(raw);
+    try {
+      backend.write(raw);
+    } catch (error) {
+      if (safetyCopy) bestEffort(() => backend.discardSafetyCopy(safetyCopy));
+      throw error;
+    }
+    bestEffort(() => backend.pruneSafetyCopies());
     return safetyCopy;
+  }
+
+  function latestSafetyCopy() {
+    return backend.readLatestSafetyCopy();
   }
 
   function archiveCorrupted(timestamp) {
@@ -156,5 +214,5 @@ export function createStorage({ backend = selectBackend() } = {}) {
     return backupName;
   }
 
-  return { load, save, replaceAll, archiveCorrupted };
+  return { load, save, replaceAll, latestSafetyCopy, archiveCorrupted };
 }
