@@ -1,0 +1,121 @@
+# Meu Treino
+
+App Android offline para acompanhar um plano de treino importado de um arquivo HTML.
+Uma única Activity hospeda uma WebView em tela cheia. A WebView serve um app web em JavaScript puro
+a partir de `app/src/main/assets/`, pela origem `https://appassets.androidplatform.net` (`WebViewAssetLoader`, nunca `file://`).
+
+- applicationId: `br.app.meutreino`
+- minSdk 26; compileSdk/targetSdk 37
+- O app não declara permissões nem INTERNET, e a navegação para outras origens é bloqueada.
+
+## Pré-requisitos
+
+| Item | Versão usada | Observação |
+|---|---|---|
+| JDK | 21 (o AGP exige 17 ou superior) | basta `java` no PATH |
+| Android SDK | `platforms;android-37.0`, `build-tools;37.0.0`, `platform-tools` 37.0.3 | em `~/Android/Sdk` |
+| Gradle | 9.8.1 | baixado pelo wrapper, com SHA-256 fixado em `gradle/wrapper/gradle-wrapper.properties` |
+| Node.js | 24 | só para os testes do app web |
+
+O `local.properties` (fora do Git) aponta para o SDK:
+
+```properties
+sdk.dir=/home/<usuario>/Android/Sdk
+```
+
+As versões de AGP, Kotlin e bibliotecas ficam centralizadas em `gradle/libs.versions.toml`.
+
+### Observação sobre o cmdline-tools 24
+
+A partir do cmdline-tools 24.0, o `sdkmanager` é um invólucro da Android CLI (`bin/android`). Na primeira execução,
+ele baixa o binário `~/.android/bin/android-cli` (canal latest), e a coleta de métricas vem **ligada por padrão**.
+Para não enviar métricas, passe `--no-metrics` em toda chamada à CLI. Os pacotes deste projeto foram instalados assim;
+o `--licenses` não tem mais efeito nesse invólucro.
+
+## Build
+
+```bash
+./gradlew :app:assembleDebug
+# APK: app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:lintDebug
+```
+
+O projeto não tem assinatura release (fora de escopo); o APK de debug usa a chave de debug local.
+
+## Testes
+
+```bash
+npm ci                         # instala jsdom (devDependency)
+npm test                       # parser, estado, armazenamento, fluxo do app, regras dos assets
+./gradlew :app:testDebugUnitTest   # JVM: gravação atômica, envelope JSON, origem/MIME
+```
+
+Para abrir o app web num navegador local, sem o Android (usa `localStorage` no lugar da ponte nativa):
+
+```bash
+npm run serve   # http://127.0.0.1:8080
+```
+
+## Instalação via adb
+
+```bash
+ADB=~/Android/Sdk/platform-tools/adb
+$ADB devices -l                                   # deve haver exatamente um dispositivo
+$ADB install -r app/build/outputs/apk/debug/app-debug.apk
+$ADB shell am start -n br.app.meutreino/.MainActivity
+$ADB push amostras/treino_readaptacao.html /sdcard/Download/   # amostra para importar pelo seletor
+```
+
+Em aparelhos Xiaomi/HyperOS, pode ser preciso ativar "Instalar via USB" nas opções do desenvolvedor.
+O `install -r` preserva os dados do app. Os dados ficam em `files/state.json`, que pode ser inspecionado num build de debug com:
+
+```bash
+$ADB exec-out run-as br.app.meutreino cat files/state.json
+```
+
+## Formato do HTML aceito
+
+O parser usa `DOMParser`, ignora tudo o que estiver fora de `section.day` e nunca executa scripts do arquivo:
+`script`, `style`, `template` e `noscript` são removidos antes da extração, e o conteúdo entra na tela só via `textContent`.
+
+```html
+<header>
+  <h1>Título do plano</h1>
+  <p class="lead">Subtítulo</p>
+</header>
+<section class="day">
+  <div class="dayhead"><h2>Dia 1 — Superiores A</h2><span class="tag">UPPER</span></div>
+  <p class="focus">Ênfase em ...</p>
+  <table>
+    <tbody>
+      <tr><td>Supino reto com barra</td><td>3</td><td>8–10</td></tr>
+    </tbody>
+  </table>
+</section>
+```
+
+Regras:
+- cada `section.day` tem exatamente uma tabela, e cada `tr` do `tbody` tem exatamente 3 `td` não vazios (exercício, séries e repetições, ambos como texto, então "3-4" é válido);
+- a importação é tudo ou nada: um erro aponta o bloco e a linha, e nada é gravado;
+- o tamanho máximo é 2 MB, em UTF-8 válido;
+- a identidade do exercício é a posição dele (índice do treino + posição na tabela);
+- reimportação: o arquivo é identificado pelo SHA-256 do conteúdo. Se for idêntico, nada é gravado e o app avisa. Se for diferente, o app pede confirmação, substitui o plano, preserva o histórico e descarta a sessão em andamento.
+
+## Decisões e limitações conhecidas
+
+- **Backup:** `allowBackup="false"`, sem `dataExtractionRules`. Não há backup em nuvem, mas a transferência
+  direta entre aparelhos continua permitida pelo sistema. O aviso de lint `DataExtractionRules` foi aceito.
+- **Avisos de lint aceitos:** `DataExtractionRules`, `SetJavaScriptEnabled` (necessário: o app é JS servido localmente,
+  com CSP restritiva) e `AndroidGradlePluginVersion`.
+- **Seletor interrompido:** se o processo morrer com o seletor de arquivos aberto, a seleção é descartada e
+  a importação precisa ser repetida. Nada é gravado parcialmente.
+- **Estado corrompido:** se o `state.json` não puder ser lido ou tiver um `schemaVersion` desconhecido, o app não grava nada por cima
+  e preserva o arquivo bruto.
+- **Duração:** é exibida em minutos inteiros, truncados para baixo (4 min 45 s aparece como "4 min"; menos de 1 min aparece como "menos de 1 min").
+- **Horizontal:** funciona sem recriar a Activity, mas a altura útil fica pequena (cabeçalho e botão fixo ocupam espaço).
+- **HyperOS (POCO X8 Pro, Android 17):** ao voltar do seletor de arquivos, o sistema registra
+  `E ActivityThread: fail in deliverResultsIfNeeded java.lang.NullPointerException … Bundle.getString(…)`,
+  sem stack trace. O erro se repete a cada uso do seletor, mas não tem efeito observável: a Activity não é recriada,
+  o processo é o mesmo e o resultado chega ao app. Nenhum código do app ou do androidx aparece no registro.
+  A hipótese, não confirmada, é que seja código do próprio framework do fabricante.
+- **Fora de escopo:** login, nuvem, notificações, cronômetro, edição do plano, exibição das orientações textuais e assinatura release.
