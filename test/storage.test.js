@@ -40,7 +40,7 @@ test('gravar antes de carregar é bloqueado', () => {
 
 for (const [description, raw, reason] of [
   ['JSON inválido', '{"schemaVersion":1,', /não é JSON válido/],
-  ['schemaVersion desconhecido', JSON.stringify({ ...createEmptyState(), schemaVersion: 2 }), /schemaVersion desconhecido \(2\)/],
+  ['schemaVersion desconhecido', JSON.stringify({ ...createEmptyState(), schemaVersion: 3 }), /schemaVersion desconhecido \(3\)/],
   ['formato inválido', JSON.stringify({ ...createEmptyState(), history: 'x' }), /histórico/],
 ]) {
   test(`${description}: não sobrescreve e preserva o dado bruto`, () => {
@@ -142,4 +142,27 @@ test('ponte: falha ao guardar cópia mantém gravação bloqueada', () => {
   assert.throws(() => storage.archiveCorrupted(1), StorageWriteError);
   assert.throws(() => storage.save(createEmptyState()), StorageBlockedError);
   assert.equal(bridge.content, 'lixo');
+});
+
+test('estado v1 é migrado para v2 na leitura e só é regravado no próximo save', () => {
+  const localStorage = freshLocalStorage();
+  const v1 = JSON.stringify({ schemaVersion: 1, plan: null, activeSession: null, history: [] });
+  localStorage.setItem(STORAGE_KEY, v1);
+  const storage = storageOver(localStorage);
+  const loaded = storage.load();
+  assert.equal(loaded.status, 'ok');
+  assert.deepEqual(loaded.state, createEmptyState());
+  assert.equal(localStorage.getItem(STORAGE_KEY), v1);
+  storage.save(loaded.state);
+  assert.equal(JSON.parse(localStorage.getItem(STORAGE_KEY)).schemaVersion, 2);
+});
+
+test('estado v1 inválido continua bloqueado após a migração', () => {
+  const localStorage = freshLocalStorage();
+  const raw = JSON.stringify({ schemaVersion: 1, plan: null, activeSession: null, history: 'x' });
+  localStorage.setItem(STORAGE_KEY, raw);
+  const storage = storageOver(localStorage);
+  assert.equal(storage.load().status, 'corrupted');
+  assert.throws(() => storage.save(createEmptyState()), StorageBlockedError);
+  assert.equal(localStorage.getItem(STORAGE_KEY), raw);
 });

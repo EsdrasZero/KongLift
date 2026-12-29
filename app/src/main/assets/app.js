@@ -1,7 +1,11 @@
-import { parsePlan, PlanFormatError } from './parser.js';
+import { parsePlan, PlanFormatError, PARSER_VERSION } from './parser.js';
+import { bestCompletionInCycleWeek, cycleStatus } from './cycle.js';
 import {
   createEmptyState,
   replacePlan,
+  refreshPlan,
+  shiftCycleWeek,
+  restartCycle,
   toggleExercise,
   discardActiveSession,
   finishActiveSession,
@@ -228,6 +232,7 @@ export function createApp({
           el('h2', { className: 'plan-title' }, plan.title),
           plan.subtitle ? el('p', { className: 'muted' }, plan.subtitle) : null,
         ),
+        cycleCard(),
         el(
           'ul',
           { className: 'workout-list' },
@@ -242,10 +247,112 @@ export function createApp({
     );
   }
 
+  function cycleCard() {
+    const status = cycleStatus(state, now());
+    if (!status) return null;
+    const help = status.help.map((text) => el('p', { className: 'cycle-help' }, text));
+    const action = (label, name, className, onClick, disabled = false) =>
+      el('button', { type: 'button', className, 'data-action': name, onClick, disabled }, label);
+    if (status.kind === 'pending') {
+      return el(
+        'section',
+        { className: 'card cycle-card', 'aria-label': 'Ciclo de semanas' },
+        el('p', { className: 'cycle-title' }, `Ciclo de ${status.weeks} semanas: começa no seu primeiro treino`),
+        help,
+      );
+    }
+    if (status.kind === 'finished') {
+      return el(
+        'section',
+        { className: 'card cycle-card', 'aria-label': 'Ciclo de semanas' },
+        el('p', { className: 'cycle-title' }, `Ciclo de ${status.weeks} semanas concluído`),
+        el(
+          'div',
+          { className: 'cycle-actions' },
+          action('Semana anterior', 'cycle-prev', 'btn btn-secondary', () => onShiftCycle(-1, status)),
+          action('Iniciar novo ciclo', 'cycle-restart', 'btn btn-primary', onRestartCycle),
+        ),
+      );
+    }
+    return el(
+      'section',
+      { className: 'card cycle-card', 'aria-label': 'Ciclo de semanas' },
+      el('p', { className: 'cycle-title' }, `Semana ${status.week} de ${status.weeks}`),
+      el('p', { className: 'cycle-effort' }, status.phase.effort),
+      el('p', { className: 'cycle-guidance' }, status.phase.guidance),
+      el('p', { className: 'meta' }, `Treinos nesta semana: ${status.trainedThisWeek} de ${status.workoutsInPlan}`),
+      help,
+      el(
+        'div',
+        { className: 'cycle-actions' },
+        action('Semana anterior', 'cycle-prev', 'btn btn-secondary', () => onShiftCycle(-1, status), status.week === 1),
+        action('Próxima semana', 'cycle-next', 'btn btn-secondary', () => onShiftCycle(1, status)),
+      ),
+    );
+  }
+
+  async function onShiftCycle(step, status) {
+    const current = Math.min(status.week, status.weeks + 1);
+    const target = current + step;
+    const confirmed = await confirmDialog(
+      target > status.weeks
+        ? {
+            title: 'Encerrar o ciclo?',
+            message: `Avançar além da semana ${status.weeks} marca o ciclo de ${status.weeks} semanas como concluído. O início do ciclo será adiantado em 7 dias.`,
+            confirmLabel: 'Encerrar ciclo',
+          }
+        : {
+            title: `Ir para a semana ${target}?`,
+            message: `O início do ciclo será ${step > 0 ? 'adiantado' : 'atrasado'} em 7 dias e você passará para a semana ${target} de ${status.weeks}.`,
+            confirmLabel: `Ir para a semana ${target}`,
+          },
+    );
+    if (!confirmed) return;
+    try {
+      commit(shiftCycleWeek(state, step, now()));
+    } catch (error) {
+      showNotice(describeError(error), 'error');
+    }
+    render();
+  }
+
+  async function onRestartCycle() {
+    const confirmed = await confirmDialog({
+      title: 'Iniciar novo ciclo?',
+      message: 'O novo ciclo começa no próximo treino finalizado. O histórico é preservado.',
+      confirmLabel: 'Iniciar novo ciclo',
+    });
+    if (!confirmed) return;
+    try {
+      commit(restartCycle(state, now()));
+    } catch (error) {
+      showNotice(describeError(error), 'error');
+    }
+    render();
+  }
+
+  function weekEffort() {
+    const status = cycleStatus(state, now());
+    if (!status || status.kind === 'finished') return null;
+    const week = status.kind === 'pending' ? 1 : status.week;
+    return el('p', { className: 'week-effort' }, `Semana ${week} de ${status.weeks} · ${status.phase.effort}`);
+  }
+
+  function completionBadge(index) {
+    const status = cycleStatus(state, now());
+    if (!status) {
+      const entry = latestCompletionToday(state, index, now());
+      return entry && { label: 'Concluído hoje', entry };
+    }
+    if (status.kind !== 'active') return null;
+    const entry = bestCompletionInCycleWeek(state, index, status.week);
+    return entry && { label: 'Concluído nesta semana', entry };
+  }
+
   function workoutCard(workout, index) {
     const total = workout.exercises.length;
     const session = state.activeSession?.workoutIndex === index ? state.activeSession : null;
-    const completedToday = latestCompletionToday(state, index, now());
+    const completion = completionBadge(index);
     return el(
       'button',
       { type: 'button', className: 'card workout-card', 'data-workout': index, onClick: () => navigate(`#/treino/${index}`) },
@@ -257,13 +364,13 @@ export function createApp({
       ),
       workout.focus ? el('span', { className: 'focus' }, workout.focus) : null,
       el('span', { className: 'meta' }, plural(total, 'exercício', 'exercícios')),
-      session || completedToday
+      session || completion
         ? el(
             'span',
             { className: 'badges' },
             session ? el('span', { className: 'badge badge-progress' }, `Em andamento · ${session.done.length}/${total}`) : null,
-            completedToday
-              ? el('span', { className: 'badge badge-done' }, `Concluído hoje · ${completedToday.done}/${completedToday.total}`)
+            completion
+              ? el('span', { className: 'badge badge-done' }, `${completion.label} · ${completion.entry.done}/${completion.entry.total}`)
               : null,
           )
         : null,
@@ -331,6 +438,7 @@ export function createApp({
     return screen(
       topBar('Treino', { showBack: true }),
       content(
+        weekEffort(),
         el(
           'div',
           { className: 'workout-header' },
@@ -439,7 +547,14 @@ export function createApp({
                     el(
                       'span',
                       { className: 'meta' },
-                      `${shortDate.format(entry.finishedAt)} · ${clockTime.format(entry.finishedAt)} · ${formatDuration(entry.finishedAt - entry.startedAt)}`,
+                      [
+                        shortDate.format(entry.finishedAt),
+                        clockTime.format(entry.finishedAt),
+                        formatDuration(entry.finishedAt - entry.startedAt),
+                        entry.cycleWeek ? `Semana ${entry.cycleWeek}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
                     ),
                   ),
                   el(
@@ -480,11 +595,18 @@ export function createApp({
       if (file.size > MAX_FILE_BYTES) throw new PlanFormatError('Arquivo maior que 2 MB.');
       const bytes = await file.arrayBuffer();
       const hash = toHex(await digest(bytes));
-      if (state.plan?.hash === hash) {
+      const samePlan = state.plan?.hash === hash;
+      if (samePlan && state.plan.parserVersion >= PARSER_VERSION) {
         showNotice('Este plano já está carregado. Nada foi alterado.');
         return;
       }
       plan = parsePlan(decodeUtf8(bytes), win.DOMParser);
+      if (samePlan) {
+        commit(refreshPlan(state, plan));
+        render();
+        showNotice('Plano atualizado para a versão atual do app. Treino em andamento e histórico foram mantidos.');
+        return;
+      }
       if (state.plan && !(await confirmPlanReplacement(plan))) return;
       commit(replacePlan(state, plan, hash, now()));
     } catch (error) {

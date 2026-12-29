@@ -324,3 +324,21 @@ ul { list-style: none; margin: 0; padding: 0; }
 .dialog h2 { color: var(--text); font-size: 1.2rem; }
 
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+
+.cycle-card { display: flex; flex-direction: column; gap: 6px; border-color: var(--accent); }
+.cycle-title { font-weight: 700; font-size: 1.05rem; color: var(--text); }
+.cycle-effort { color: var(--accent); font-weight: 800; font-size: 1.5rem; line-height: 1.2; }
+.cycle-guidance { color: var(--text); font-size: 0.95rem; }
+.cycle-help { color: var(--text-muted); font-size: 0.85rem; }
+.cycle-actions { display: flex; gap: 10px; margin-top: 6px; }
+.cycle-actions .btn { flex: 1; min-height: 44px; padding: 10px 12px; }
+
+.week-effort {
+  align-self: flex-start;
+  color: var(--on-accent);
+  background: var(--accent);
+  font-weight: 700;
+  font-size: 0.9rem;
+  padding: 4px 12px;
+  border-radius: 999px;
+}

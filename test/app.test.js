@@ -6,6 +6,7 @@ import {
   bootApp,
   createClock,
   readSample,
+  readSampleWithoutCycle,
   readHostile,
   selectFile,
   waitFor,
@@ -90,13 +91,14 @@ test('fluxo completo: importar, marcar, recriar a partir do storage, finalizar p
       total: 7,
       startedAt: clock.now() - 40 * 60000,
       finishedAt: clock.now(),
+      cycleWeek: 1,
     },
   ]);
 
   [...second.document.querySelectorAll('.finished ~ .btn')].at(-1).click();
   await waitFor(() => second.window.location.hash === '#/');
   const card = cardFor(second.document, 1).textContent;
-  assert.match(card, /Concluído hoje · 3\/7/);
+  assert.match(card, /Concluído nesta semana · 3\/7/);
   assert.doesNotMatch(card, /Em andamento/);
 
   second.document.querySelector('[data-action="history"]').click();
@@ -348,9 +350,12 @@ test('voltar navega entre as telas antes de sair', async () => {
   env.window.close();
 });
 
-test('"Concluído hoje" desaparece no dia seguinte', async () => {
+test('plano sem ciclo: "Concluído hoje" desaparece no dia seguinte', async () => {
   const clock = createClock(new Date(2026, 11, 29, 22, 0).getTime());
-  const env = await bootWithSample({ clock });
+  const env = bootApp({ clock });
+  await importAndWait(env.window, readSampleWithoutCycle());
+  assert.equal(persisted(env).plan.cycle, null);
+  assert.equal(env.document.querySelector('.cycle-card'), null);
   cardFor(env.document, 0).click();
   markPositions(env.document, [0]);
   finishButton(env.document).click();
@@ -463,5 +468,189 @@ test('voltar do sistema: na tela de erro de dados, diálogo fecha e depois sai',
   assert.ok(env.document.querySelector('.error-card'));
   assert.equal(env.app.handleBack(), false);
   assert.equal(env.rawState(), '{quebrado');
+  env.window.close();
+});
+
+const cycleCardText = (document) => document.querySelector('.cycle-card')?.textContent ?? '';
+const clickAction = (document, action) => document.querySelector(`[data-action="${action}"]`).click();
+
+async function finishFirstExercise(env, workoutIndex) {
+  cardFor(env.document, workoutIndex).click();
+  markPositions(env.document, [0]);
+  finishButton(env.document).click();
+  await answerDialog(env.document, 'confirm');
+  await waitFor(() => env.window.location.hash === '#/concluido');
+  [...env.document.querySelectorAll('.finished ~ .btn')].at(-1).click();
+  await waitFor(() => env.window.location.hash === '#/');
+}
+
+test('ciclo: pendente até o primeiro treino, depois semana 1 de 6 com esforço e contagem', async () => {
+  const env = await bootWithSample();
+  assert.match(cycleCardText(env.document), /Ciclo de 6 semanas: começa no seu primeiro treino/);
+  cardFor(env.document, 0).click();
+  assert.equal(env.document.querySelector('.week-effort').textContent, 'Semana 1 de 6 · 3–4 RIR');
+  await goBackTo(env, '#/');
+
+  await finishFirstExercise(env, 0);
+  const text = cycleCardText(env.document);
+  assert.match(text, /Semana 1 de 6/);
+  assert.match(text, /3–4 RIR/);
+  assert.match(text, /Finalize cada série sentindo/);
+  assert.match(text, /Treinos nesta semana: 1 de 4/);
+  assert.match(text, /O que é RIR\?/);
+  assert.ok(env.document.querySelector('[data-action="cycle-prev"]').disabled);
+  assert.equal(persisted(env).cycleStart, '2026-12-29');
+
+  clickAction(env.document, 'history');
+  assert.match(env.document.querySelector('.history-item .meta').textContent, /· Semana 1$/);
+  env.window.close();
+});
+
+test('ciclo: ajuste manual com confirmação até a semana 6, conclusão e novo ciclo', async () => {
+  const env = await bootWithSample();
+  await finishFirstExercise(env, 0);
+
+  clickAction(env.document, 'cycle-next');
+  assert.match(await answerDialog(env.document, 'cancel'), /adiantado em 7 dias.*semana 2 de 6/);
+  assert.match(cycleCardText(env.document), /Semana 1 de 6/);
+
+  for (let week = 2; week <= 6; week += 1) {
+    clickAction(env.document, 'cycle-next');
+    await answerDialog(env.document, 'confirm');
+    await waitFor(() => cycleCardText(env.document).includes(`Semana ${week} de 6`), { message: `semana ${week}` });
+  }
+  assert.match(cycleCardText(env.document), /1–2 RIR/);
+  assert.match(cycleCardText(env.document), /Treinos nesta semana: 0 de 4/);
+
+  clickAction(env.document, 'cycle-next');
+  assert.match(await answerDialog(env.document, 'confirm'), /marca o ciclo de 6 semanas como concluído/);
+  await waitFor(() => cycleCardText(env.document).includes('Ciclo de 6 semanas concluído'));
+  assert.equal(env.document.querySelector('[data-action="cycle-next"]'), null);
+  cardFor(env.document, 1).click();
+  assert.equal(env.document.querySelector('.week-effort'), null);
+  await goBackTo(env, '#/');
+
+  clickAction(env.document, 'cycle-restart');
+  assert.match(await answerDialog(env.document, 'confirm'), /histórico é preservado/);
+  await waitFor(() => cycleCardText(env.document).includes('começa no seu primeiro treino'));
+  assert.equal(persisted(env).cycleStart, null);
+  assert.equal(persisted(env).history.length, 1);
+  env.window.close();
+});
+
+test('reimportar o mesmo arquivo gerado por parser anterior atualiza o plano e preserva sessão e histórico', async () => {
+  const fresh = await bootWithSample();
+  const current = persisted(fresh);
+  fresh.window.close();
+  const legacy = {
+    schemaVersion: 1,
+    plan: { hash: current.plan.hash, importedAt: 1, title: current.plan.title, subtitle: current.plan.subtitle, workouts: current.plan.workouts },
+    activeSession: { planHash: current.plan.hash, workoutIndex: 2, startedAt: 5, done: [1, 3] },
+    history: [{ planHash: current.plan.hash, workoutIndex: 0, workoutName: 'Dia 1 — Superiores A', done: 7, total: 7, startedAt: 2, finishedAt: 3 }],
+  };
+  const env = bootApp({ raw: JSON.stringify(legacy) });
+  await goBackTo(env, '#/');
+  assert.equal(env.document.querySelector('.cycle-card'), null);
+
+  await importAndWait(env.window, readSample());
+  assert.match(noticeText(env.document), /Plano atualizado/);
+  const state = persisted(env);
+  assert.equal(state.schemaVersion, 2);
+  assert.equal(state.plan.parserVersion, 2);
+  assert.equal(state.plan.cycle.weeks, 6);
+  assert.deepEqual(state.activeSession, legacy.activeSession);
+  assert.deepEqual(state.history, [{ ...legacy.history[0], cycleWeek: null }]);
+  assert.equal(state.cycleStart, null);
+  assert.match(cycleCardText(env.document), /começa no seu primeiro treino/);
+
+  const rawBefore = env.rawState();
+  await importAndWait(env.window, readSample());
+  assert.match(noticeText(env.document), /já está carregado/);
+  assert.equal(env.rawState(), rawBefore);
+  env.window.close();
+});
+
+test('tabela de progressão inválida faz a importação inteira falhar sem gravar', async () => {
+  const env = bootApp();
+  const invalid = readSample().replace('Semanas 3–4', 'Semanas 4–5');
+  await importAndWait(env.window, invalid);
+  assert.match(noticeText(env.document), /Tabela de progressão, linha 2: falta a semana 3/);
+  assert.equal(env.rawState(), null);
+  env.window.close();
+});
+
+const badgeOf = (document, index) => cardFor(document, index).querySelector('.badge-done')?.textContent ?? null;
+const badges = (document) => [0, 1, 2, 3].map((index) => badgeOf(document, index));
+
+async function finishPositions(env, workoutIndex, positions) {
+  cardFor(env.document, workoutIndex).click();
+  markPositions(env.document, positions);
+  finishButton(env.document).click();
+  await answerDialog(env.document, 'confirm');
+  await waitFor(() => env.window.location.hash === '#/concluido');
+  await goBackTo(env, '#/');
+}
+
+async function shiftWeek(env, action) {
+  clickAction(env.document, action);
+  await answerDialog(env.document, 'confirm');
+  await waitFor(() => !env.document.querySelector('.overlay'));
+}
+
+test('selos com ciclo: só na semana corrente, somem ao mudar de semana e voltam ao retornar', async () => {
+  const env = await bootWithSample();
+  await finishPositions(env, 1, [0, 1]);
+  assert.deepEqual(badges(env.document), [null, 'Concluído nesta semana · 2/7', null, null]);
+  assert.match(cycleCardText(env.document), /Treinos nesta semana: 1 de 4/);
+  const history = env.rawState() && persisted(env).history;
+
+  await shiftWeek(env, 'cycle-next');
+  assert.deepEqual(badges(env.document), [null, null, null, null]);
+  assert.match(cycleCardText(env.document), /Semana 2 de 6[\s\S]*Treinos nesta semana: 0 de 4/);
+  assert.deepEqual(persisted(env).history, history);
+
+  await shiftWeek(env, 'cycle-prev');
+  assert.deepEqual(badges(env.document), [null, 'Concluído nesta semana · 2/7', null, null]);
+  assert.match(cycleCardText(env.document), /Semana 1 de 6[\s\S]*Treinos nesta semana: 1 de 4/);
+  assert.deepEqual(persisted(env).history, history);
+  env.window.close();
+});
+
+test('selos com ciclo: concluído e novo ciclo pendente ficam sem selo, histórico intacto', async () => {
+  const clock = createClock();
+  const env = await bootWithSample({ clock });
+  await finishPositions(env, 0, [0]);
+  clock.advanceMinutes(5);
+  const history = persisted(env).history;
+  for (let week = 2; week <= 7; week += 1) await shiftWeek(env, 'cycle-next');
+  assert.match(cycleCardText(env.document), /Ciclo de 6 semanas concluído/);
+  assert.deepEqual(badges(env.document), [null, null, null, null]);
+
+  clickAction(env.document, 'cycle-restart');
+  await answerDialog(env.document, 'confirm');
+  await waitFor(() => cycleCardText(env.document).includes('começa no seu primeiro treino'));
+  assert.deepEqual(badges(env.document), [null, null, null, null]);
+  assert.deepEqual(persisted(env).history, history);
+
+  clock.advanceMinutes(5);
+  await finishPositions(env, 2, [0]);
+  assert.deepEqual(badges(env.document), [null, null, 'Concluído nesta semana · 1/8', null]);
+  assert.match(cycleCardText(env.document), /Semana 1 de 6[\s\S]*Treinos nesta semana: 1 de 4/);
+  assert.equal(persisted(env).history.length, 2);
+  env.window.close();
+});
+
+test('selos com ciclo: duas sessões na semana mostram a mais completa; em empate, a mais recente', async () => {
+  const clock = createClock();
+  const env = await bootWithSample({ clock });
+  await finishPositions(env, 0, [0, 1, 2]);
+  clock.advanceMinutes(60);
+  await finishPositions(env, 0, [0]);
+  assert.equal(badgeOf(env.document, 0), 'Concluído nesta semana · 3/7');
+  clock.advanceMinutes(60);
+  await finishPositions(env, 0, [3, 4, 5]);
+  const state = persisted(env);
+  assert.deepEqual(state.history.map((entry) => [entry.done, entry.cycleWeek]), [[3, 1], [1, 1], [3, 1]]);
+  assert.equal(badgeOf(env.document, 0), 'Concluído nesta semana · 3/7');
   env.window.close();
 });

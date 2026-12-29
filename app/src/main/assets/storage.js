@@ -1,4 +1,4 @@
-import { findSchemaProblem } from './state.js';
+import { findSchemaProblem, migrateState } from './state.js';
 
 export const STORAGE_KEY = 'konglift.state';
 export const BACKUP_KEY_PREFIX = 'konglift.backup.';
@@ -92,7 +92,7 @@ export function createStorage({ backend = selectBackend() } = {}) {
     }
     let value;
     try {
-      value = JSON.parse(raw);
+      value = migrateState(JSON.parse(raw));
     } catch {
       return corrupted('o conteúdo salvo não é JSON válido', raw);
     }

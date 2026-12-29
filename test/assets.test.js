@@ -9,7 +9,7 @@ const scripts = readdirSync(ASSETS_DIR)
 
 test('assets esperados existem', () => {
   const files = readdirSync(ASSETS_DIR).sort();
-  for (const required of ['app.js', 'index.html', 'main.js', 'parser.js', 'state.js', 'storage.js', 'style.css']) {
+  for (const required of ['app.js', 'cycle.js', 'index.html', 'main.js', 'parser.js', 'state.js', 'storage.js', 'style.css']) {
     assert.ok(files.includes(required), `${required} ausente`);
   }
 });

@@ -58,9 +58,9 @@ test('finalizar grava retrato independente do plano', () => {
   state = finishActiveSession(state, at(8, 52));
   assert.equal(state.activeSession, null);
   assert.deepEqual(state.history, [
-    { planHash: 'hash-a', workoutIndex: 1, workoutName: 'Dia 2 — Inferiores A', done: 5, total: 7, startedAt: at(8), finishedAt: at(8, 52) },
+    { planHash: 'hash-a', workoutIndex: 1, workoutName: 'Dia 2 — Inferiores A', done: 5, total: 7, startedAt: at(8), finishedAt: at(8, 52), cycleWeek: 1 },
   ]);
-  const replaced = replacePlan(state, { title: 'Outro', subtitle: '', workouts: [samplePlan.workouts[3]] }, 'hash-b', at(9));
+  const replaced = replacePlan(state, { parserVersion: 2, title: 'Outro', subtitle: '', workouts: [samplePlan.workouts[3]], cycle: null }, 'hash-b', at(9));
   assert.deepEqual(replaced.history, state.history);
   assert.equal(findSchemaProblem(replaced), null);
 });
@@ -92,7 +92,7 @@ test('"concluído hoje" usa a data local e o plano vigente', () => {
 test('validação de esquema detecta inconsistências', () => {
   const valid = toggleExercise(loaded(), 0, 0, at(8));
   assert.equal(findSchemaProblem(valid), null);
-  assert.match(findSchemaProblem({ ...valid, schemaVersion: 2 }), /schemaVersion desconhecido \(2\)/);
+  assert.match(findSchemaProblem({ ...valid, schemaVersion: 3 }), /schemaVersion desconhecido \(3\)/);
   assert.match(findSchemaProblem({ ...valid, schemaVersion: undefined }), /schemaVersion desconhecido/);
   assert.match(findSchemaProblem([]), /não é um objeto/);
   assert.match(findSchemaProblem({ ...valid, activeSession: { ...valid.activeSession, done: [99] } }), /sessão/);

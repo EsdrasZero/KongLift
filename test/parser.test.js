@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { parsePlan, PlanFormatError } from '../app/src/main/assets/parser.js';
+import { parsePlan, PlanFormatError, PARSER_VERSION } from '../app/src/main/assets/parser.js';
 import { readSample, readHostile } from './helpers.js';
 
 const window = new JSDOM('', { url: 'http://localhost/', runScripts: 'dangerously' }).window;
@@ -121,4 +121,81 @@ test('conteúdo hostil: scripts não executam e marcação vira texto literal', 
     ['<img src=x onerror="window.__pwned=\'texto\'">', 'Remada'],
   );
   assert.equal(plan.workouts[0].exercises[1].sets, '3-4');
+});
+
+function cycleTable(rows, { headers = ['Período', 'Esforço-alvo', 'Orientação'], help = '' } = {}) {
+  const head = headers.map((header) => `<th>${header}</th>`).join('');
+  const body = rows.map((cells) => `<tr>${cells.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('');
+  return `<h2>Progressão</h2><section class="panel"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>${help}</section>`;
+}
+
+const oneDay = day('Dia 1', [['Supino', '3', '10']]);
+
+test('amostra: ciclo de 6 semanas com três fases e texto de ajuda', () => {
+  const { cycle, parserVersion } = parse(readSample());
+  assert.equal(parserVersion, PARSER_VERSION);
+  assert.equal(cycle.weeks, 6);
+  assert.deepEqual(
+    cycle.phases.map(({ from, to, effort }) => [from, to, effort]),
+    [[1, 2, '3–4 RIR'], [3, 4, '2–3 RIR'], [5, 6, '1–2 RIR']],
+  );
+  assert.equal(cycle.phases[0].guidance, 'Finalize cada série sentindo que ainda conseguiria fazer 3 a 4 repetições.');
+  assert.deepEqual(cycle.help, [
+    'O que é RIR? Repetições em reserva. Se você termina uma série e acredita que conseguiria fazer mais 3 repetições com boa técnica, terminou em 3 RIR.',
+  ]);
+});
+
+test('plano sem tabela de progressão não tem ciclo', () => {
+  assert.equal(parse(planHtml(oneDay)).cycle, null);
+});
+
+test('ciclo aceita hífen, travessão e semana única; ajuda vira texto puro', () => {
+  const html = planHtml(
+    oneDay,
+    cycleTable(
+      [
+        ['Semana 1', '<b>4 RIR</b>', 'Leve'],
+        ['Semanas 2-3', '3 RIR', 'Moderado'],
+        ['Semanas 4 — 5', '2 RIR', 'Forte'],
+      ],
+      { help: '<p>Ajuda <img src=x onerror="window.__pwned=1"> em <em>texto</em>.</p>' },
+    ),
+  );
+  const { cycle } = parse(html);
+  assert.equal(cycle.weeks, 5);
+  assert.deepEqual(cycle.phases.map(({ from, to, effort }) => [from, to, effort]), [[1, 1, '4 RIR'], [2, 3, '3 RIR'], [4, 5, '2 RIR']]);
+  assert.deepEqual(cycle.help, ['Ajuda em texto.']);
+  assert.equal(window.__pwned, undefined);
+});
+
+for (const [label, rows, pattern] of [
+  ['não começa na semana 1', [['Semanas 2–3', 'a', 'b']], /linha 1: o ciclo deve começar na semana 1/],
+  ['lacuna entre faixas', [['Semanas 1–2', 'a', 'b'], ['Semanas 4–6', 'a', 'b']], /linha 2: falta a semana 3/],
+  ['sobreposição', [['Semanas 1–3', 'a', 'b'], ['Semanas 3–4', 'a', 'b']], /linha 2: .*se sobrepõe.*semana 4/],
+  ['faixa invertida', [['Semanas 1–2', 'a', 'b'], ['Semanas 4–3', 'a', 'b']], /linha 2: .*termina antes de começar/],
+  ['período ilegível', [['Mês 1', 'a', 'b']], /linha 1: período "Mês 1" inválido/],
+  ['esforço vazio', [['Semana 1', '', 'b']], /linha 1: esforço-alvo vazio/],
+  ['colunas a mais', [['Semana 1', 'a', 'b', 'c']], /linha 1: esperadas 3 colunas/],
+  ['sem linhas', [], /nenhuma linha de período/],
+]) {
+  test(`ciclo inválido (${label}) faz a importação inteira falhar`, () => {
+    expectFormatError(planHtml(oneDay, cycleTable(rows)), pattern);
+  });
+}
+
+test('ciclo com colunas diferentes do contrato é rejeitado', () => {
+  expectFormatError(
+    planHtml(oneDay, cycleTable([['Semana 1', 'a', 'b']], { headers: ['Período', 'Esforço', 'Orientação'] })),
+    /colunas esperadas Período, Esforço-alvo, Orientação/,
+  );
+});
+
+test('mais de uma tabela de progressão é rejeitada', () => {
+  const table = cycleTable([['Semana 1', 'a', 'b']]);
+  expectFormatError(planHtml(oneDay, table, table), /esperada 1 tabela com a coluna "Período", encontradas 2/);
+});
+
+test('tabela fora de section.day com outro primeiro cabeçalho é ignorada', () => {
+  const other = cycleTable([['x', 'y', 'z']], { headers: ['Grupo', 'Séries', 'Notas'] });
+  assert.equal(parse(planHtml(oneDay, other)).cycle, null);
 });

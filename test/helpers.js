@@ -15,6 +15,7 @@ export const HOSTILE_URL = new URL('./fixtures/conteudo_hostil.html', import.met
 
 export const readSample = () => readFileSync(SAMPLE_URL, 'utf8');
 export const readHostile = () => readFileSync(HOSTILE_URL, 'utf8');
+export const readSampleWithoutCycle = () => readSample().replace(/<table><thead><tr><th>Período<\/th>[\s\S]*?<\/table>/u, '');
 
 export function createWindow() {
   const indexHtml = readFileSync(new URL('index.html', ASSETS_DIR), 'utf8');

@@ -1,4 +1,6 @@
-export const SCHEMA_VERSION = 1;
+import { addDays, calendarDate, cycleWeekAt, isCalendarDate, weekNumber } from './cycle.js';
+
+export const SCHEMA_VERSION = 2;
 
 export class SessionConflictError extends Error {
   constructor(message) {
@@ -8,11 +10,50 @@ export class SessionConflictError extends Error {
 }
 
 export function createEmptyState() {
-  return { schemaVersion: SCHEMA_VERSION, plan: null, activeSession: null, history: [] };
+  return { schemaVersion: SCHEMA_VERSION, plan: null, activeSession: null, history: [], cycleStart: null, cycleStartedAt: null };
+}
+
+export function migrateState(value) {
+  if (!isObject(value) || value.schemaVersion !== 1) return value;
+  return {
+    ...value,
+    schemaVersion: SCHEMA_VERSION,
+    plan: isObject(value.plan) ? { ...value.plan, parserVersion: 1, cycle: null } : value.plan,
+    history: Array.isArray(value.history)
+      ? value.history.map((entry) => (isObject(entry) ? { ...entry, cycleWeek: null } : entry))
+      : value.history,
+    cycleStart: null,
+    cycleStartedAt: null,
+  };
 }
 
 export function replacePlan(state, parsedPlan, hash, now) {
-  return { ...state, plan: { hash, importedAt: now, ...parsedPlan }, activeSession: null };
+  return { ...state, plan: { hash, importedAt: now, ...parsedPlan }, activeSession: null, cycleStart: null, cycleStartedAt: null };
+}
+
+export function refreshPlan(state, parsedPlan) {
+  return {
+    ...state,
+    plan: { hash: state.plan.hash, importedAt: state.plan.importedAt, ...parsedPlan },
+    cycleStart: parsedPlan.cycle ? state.cycleStart : null,
+    cycleStartedAt: parsedPlan.cycle ? state.cycleStartedAt : null,
+  };
+}
+
+export function shiftCycleWeek(state, step, now) {
+  const cycle = state.plan?.cycle;
+  if (!cycle || !state.cycleStart) throw new RangeError('O ciclo ainda não começou.');
+  if (step !== 1 && step !== -1) throw new RangeError(`Deslocamento inválido: ${step}.`);
+  const rawWeek = weekNumber(state.cycleStart, calendarDate(now));
+  const target = Math.min(Math.max(rawWeek, 1), cycle.weeks + 1) + step;
+  if (target < 1 || target > cycle.weeks + 1) throw new RangeError(`Semana ${target} fora do ciclo de ${cycle.weeks}.`);
+  return { ...state, cycleStart: addDays(state.cycleStart, 7 * (rawWeek - target)) };
+}
+
+export function restartCycle(state, now) {
+  const week = cycleWeekAt(state, now);
+  if (week === null || week <= state.plan.cycle.weeks) throw new RangeError('O ciclo atual ainda não terminou.');
+  return { ...state, cycleStart: null, cycleStartedAt: null };
 }
 
 export function toggleExercise(state, workoutIndex, position, now) {
@@ -46,6 +87,10 @@ export function finishActiveSession(state, now) {
     throw new Error('Não há exercícios marcados para finalizar.');
   }
   const workout = state.plan.workouts[session.workoutIndex];
+  const cycle = state.plan.cycle;
+  const starting = Boolean(cycle) && !state.cycleStart;
+  const started = starting ? { ...state, cycleStart: calendarDate(now), cycleStartedAt: now } : state;
+  const week = cycleWeekAt(started, now);
   const entry = {
     planHash: session.planHash,
     workoutIndex: session.workoutIndex,
@@ -54,8 +99,9 @@ export function finishActiveSession(state, now) {
     total: workout.exercises.length,
     startedAt: session.startedAt,
     finishedAt: now,
+    cycleWeek: week !== null && week <= cycle.weeks ? week : null,
   };
-  return { ...state, activeSession: null, history: [...state.history, entry] };
+  return { ...started, activeSession: null, history: [...state.history, entry] };
 }
 
 export function localDateKey(timestamp) {
@@ -97,9 +143,29 @@ const isValidWorkout = (workout) =>
   isNonEmptyArray(workout.exercises) &&
   workout.exercises.every(isValidExercise);
 
+const isValidPhase = (phase, index, phases) =>
+  isObject(phase) &&
+  Number.isInteger(phase.from) &&
+  Number.isInteger(phase.to) &&
+  phase.from <= phase.to &&
+  phase.from === (index === 0 ? 1 : phases[index - 1].to + 1) &&
+  isFilledText(phase.effort) &&
+  isFilledText(phase.guidance);
+
+const isValidCycle = (cycle) =>
+  isObject(cycle) &&
+  isNonEmptyArray(cycle.phases) &&
+  cycle.phases.every(isValidPhase) &&
+  cycle.weeks === cycle.phases.at(-1).to &&
+  Array.isArray(cycle.help) &&
+  cycle.help.every(isText);
+
 const isValidPlan = (plan) =>
   isObject(plan) &&
   isFilledText(plan.hash) &&
+  Number.isInteger(plan.parserVersion) &&
+  plan.parserVersion >= 1 &&
+  (plan.cycle === null || isValidCycle(plan.cycle)) &&
   isText(plan.title) &&
   isText(plan.subtitle) &&
   isTimestamp(plan.importedAt) &&
@@ -127,7 +193,8 @@ const isValidHistoryEntry = (entry) =>
   entry.done <= entry.total &&
   isTimestamp(entry.startedAt) &&
   isTimestamp(entry.finishedAt) &&
-  entry.finishedAt >= entry.startedAt;
+  entry.finishedAt >= entry.startedAt &&
+  (entry.cycleWeek === null || (Number.isInteger(entry.cycleWeek) && entry.cycleWeek >= 1));
 
 export function findSchemaProblem(value) {
   if (!isObject(value)) return 'o conteúdo não é um objeto JSON';
@@ -140,6 +207,12 @@ export function findSchemaProblem(value) {
   }
   if (!Array.isArray(value.history) || !value.history.every(isValidHistoryEntry)) {
     return 'histórico em formato inválido';
+  }
+  if (value.cycleStart !== null && !(isCalendarDate(value.cycleStart) && value.plan?.cycle)) {
+    return 'início do ciclo em formato inválido';
+  }
+  if (value.cycleStart === null ? value.cycleStartedAt !== null : !isTimestamp(value.cycleStartedAt)) {
+    return 'instante de início do ciclo em formato inválido';
   }
   return null;
 }

@@ -110,7 +110,54 @@ Regras:
 - a importação é tudo ou nada: um erro aponta o bloco e a linha, e nada é gravado;
 - o tamanho máximo é 2 MB, em UTF-8 válido;
 - a identidade do exercício é a posição dele (índice do treino + posição na tabela);
-- reimportação: o arquivo é identificado pelo SHA-256 do conteúdo. Se for idêntico, nada é gravado e o app avisa. Se for diferente, o app pede confirmação, substitui o plano, preserva o histórico e descarta a sessão em andamento.
+- reimportação: o arquivo é identificado pelo SHA-256 do conteúdo. Se for idêntico e já tiver sido lido pela versão atual do parser
+  (`parserVersion` no plano), nada é gravado e o app avisa. Se for idêntico mas lido por um parser anterior, o plano é atualizado,
+  preservando a sessão em andamento, o histórico e o início do ciclo. Se for diferente, o app pede confirmação, substitui o plano,
+  preserva o histórico, descarta a sessão em andamento e zera o ciclo.
+
+### Ciclo de semanas (opcional)
+
+Uma tabela fora de `section.day` cujo primeiro cabeçalho é "Período" define o ciclo:
+
+```html
+<section class="panel">
+  <table>
+    <thead><tr><th>Período</th><th>Esforço-alvo</th><th>Orientação</th></tr></thead>
+    <tbody>
+      <tr><td>Semanas 1–2</td><td>3–4 RIR</td><td>Finalize cada série ...</td></tr>
+      <tr><td>Semana 3</td><td>2 RIR</td><td>...</td></tr>
+    </tbody>
+  </table>
+  <p>O que é RIR? ...</p>
+</section>
+```
+
+- as colunas devem ser exatamente Período, Esforço-alvo e Orientação, com uma única tabela desse tipo no arquivo;
+- o período é "Semana N" ou "Semanas N–M" (hífen, meia-risca ou travessão). As faixas começam em 1, são contíguas e não se sobrepõem,
+  e o total de semanas é o maior M;
+- os parágrafos do mesmo bloco (`section` que contém a tabela) viram texto de ajuda, sempre como texto puro;
+- sem a tabela, o plano não tem ciclo e o recurso fica oculto. Com a tabela inválida, a importação inteira falha, com a linha indicada.
+
+Regras:
+- o ciclo começa na data local da primeira sessão finalizada do plano. A semana atual é `floor(dias desde o início / 7) + 1`,
+  contada por data de calendário (imune a horário de verão);
+- a tela inicial mostra "Semana X de N", o esforço-alvo, a orientação da fase e "Treinos nesta semana: k de T". k conta os treinos distintos
+  cuja sessão foi gravada com a semana X e finalizada a partir do instante em que o ciclo atual começou (`cycleStartedAt`),
+  de modo que sessões de um ciclo anterior nunca entram; T é o número de treinos do plano. A tela do treino mostra o esforço-alvo da semana
+  (antes do primeiro treino, o da semana 1);
+- "Semana anterior" e "Próxima semana" deslocam o início em 7 dias, com confirmação. "Próxima semana" na semana N conclui o ciclo;
+  "Semana anterior" no ciclo concluído volta para a semana N;
+- depois da semana N, aparece "Ciclo de N semanas concluído" com "Iniciar novo ciclo", que zera o início e preserva o histórico;
+- cada sessão do histórico guarda a semana do ciclo em que foi finalizada (`null` sem ciclo ou após o fim).
+- selo dos cards de treino: com ciclo ativo, "Concluído nesta semana · d/t", pelo mesmo critério de "Treinos nesta semana"
+  (com várias sessões do treino na semana, vale a mais completa; em empate, a mais recente). Com ciclo pendente ou concluído, não há selo.
+  Em plano sem ciclo, continua "Concluído hoje · d/t" (sessão do dia de calendário). O selo é só exibição: o histórico não muda.
+
+### Estado salvo
+
+`schemaVersion` 2. Um estado v1 é migrado na leitura (plano sem ciclo, `parserVersion` 1, início nulo) e só é regravado na próxima
+alteração. O início do ciclo é guardado como data local `AAAA-MM-DD` (`cycleStart`, deslocada pelo ajuste manual)
+e como instante da sessão que o iniciou (`cycleStartedAt`, usado só como corte da contagem).
 
 ## Decisões e limitações conhecidas
 
