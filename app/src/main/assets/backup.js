@@ -4,7 +4,7 @@ import { MigrationError, SCHEMA_VERSION, activePlan, findSchemaProblem, migrateS
 export const BACKUP_APP_ID = 'konglift';
 export const BACKUP_FORMAT = 2;
 export const LEGACY_BACKUP_FORMAT = 1;
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
 export const BACKUP_MIME_TYPE = 'application/json';
 const LEGACY_SCHEMA_LIMIT = 2;

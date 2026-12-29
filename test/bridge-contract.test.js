@@ -25,6 +25,28 @@ test('ponte de backup: nome, métodos e callback do Kotlin conferem com o backup
   assert.match(asset('backup.js'), /scope\.onAndroidBackupResult = /);
 });
 
+test('ponte de atualização: métodos sem argumentos e URL fixa só no nativo', () => {
+  const bridge = kotlin('AndroidUpdatesBridge.kt');
+  assert.equal(jsName(bridge), 'AndroidUpdates');
+  assert.match(asset('updates.js'), /scope\.AndroidUpdates/);
+  assert.deepEqual(calledOnBridge(asset('updates.js')), exposed(bridge));
+  assert.deepEqual([...bridge.matchAll(/@JavascriptInterface\s+fun (\w+)\(([^)]*)\)/g)].map((match) => match[2]), ['', '']);
+  assert.deepEqual([...asset('updates.js').matchAll(/\bbridge\.\w+\(([^)]*)\)/g)].map((match) => match[1]), ['', '']);
+  const url = /const val RELEASES_URL = "([^"]+)"/.exec(bridge)[1];
+  assert.equal(url, 'https://github.com/EsdrasZero/KongLift/releases/latest');
+  assert.match(asset('updates.js'), new RegExp(`RELEASES_URL = '${url.replaceAll('.', '\\.')}'`));
+  const activity = kotlin('MainActivity.kt');
+  assert.match(activity, /AndroidUpdatesBridge\(installedVersionName\(\), ::openInBrowser\)/);
+  assert.match(activity, /catch \(error: ActivityNotFoundException\) \{\s+false/);
+});
+
+test('teclado: o conteúdo recebe o padding do IME além das barras do sistema', () => {
+  const activity = kotlin('MainActivity.kt');
+  assert.match(activity, /WindowInsetsCompat\.Type\.ime\(\)/);
+  assert.match(activity, /contentPadding\(bars\.left, bars\.top, bars\.right, bars\.bottom, ime\.bottom\)/);
+  assert.match(readFileSync(new URL('../app/src/main/AndroidManifest.xml', import.meta.url), 'utf8'), /android:windowSoftInputMode="adjustResize"/);
+});
+
 test('limites e tipo do backup são os mesmos no JS e no Kotlin', () => {
   const native = kotlin('BackupExport.kt');
   assert.match(native, /const val MAX_BACKUP_BYTES = 10 \* 1024 \* 1024/);
@@ -59,4 +81,5 @@ test('manifesto continua sem permissões de uso', () => {
   const manifest = readFileSync(new URL('../app/src/main/AndroidManifest.xml', import.meta.url), 'utf8');
   const declared = [...manifest.matchAll(/<uses-permission[\s\S]*?\/>/g)].map((match) => match[0]);
   assert.ok(declared.every((entry) => /tools:node="remove"/.test(entry)), declared.join('\n'));
+  assert.doesNotMatch(manifest, /<queries/);
 });

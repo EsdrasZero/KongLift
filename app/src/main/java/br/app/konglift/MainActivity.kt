@@ -1,9 +1,12 @@
 package br.app.konglift
 
 import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.ValueCallback
@@ -16,6 +19,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
@@ -103,6 +107,29 @@ class MainActivity : ComponentActivity() {
             webChromeClient = FileChooserClient()
             addJavascriptInterface(AndroidStorageBridge(FileStateStore(filesDir)), AndroidStorageBridge.JS_NAME)
             addJavascriptInterface(AndroidBackupBridge(exportCoordinator), AndroidBackupBridge.JS_NAME)
+            addJavascriptInterface(AndroidUpdatesBridge(installedVersionName(), ::openInBrowser), AndroidUpdatesBridge.JS_NAME)
+        }
+
+    private fun installedVersionName(): String =
+        try {
+            val info =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0)
+                }
+            info.versionName.orEmpty()
+        } catch (error: PackageManager.NameNotFoundException) {
+            ""
+        }
+
+    private fun openInBrowser(url: String): Boolean =
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
+            true
+        } catch (error: ActivityNotFoundException) {
+            false
         }
 
     private fun createContainer(content: WebView): FrameLayout =
@@ -112,7 +139,9 @@ class MainActivity : ComponentActivity() {
             ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
                 val bars =
                     insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                val padding = contentPadding(bars.left, bars.top, bars.right, bars.bottom, ime.bottom)
+                view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
                 WindowInsetsCompat.CONSUMED
             }
         }

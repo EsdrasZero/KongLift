@@ -60,7 +60,21 @@ superiores/inferiores, ciclo de 6 semanas), anexado à versão mais recente:
 Para montar o seu próprio plano, use o modelo [`amostras/modelo_plano.html`](../amostras/modelo_plano.html). As regras
 do formato e um prompt pronto para pedir um plano a uma IA estão em [FORMATO_DO_PLANO.md](FORMATO_DO_PLANO.md).
 
-## 5. Fazer backup dos dados
+## 5. Registrar cargas e repetições
+
+A partir da versão 1.2.0, cada exercício da tela de treino tem o botão **Séries**:
+
+1. Toque em **Séries** no exercício. Aparecem as séries previstas no plano.
+2. Digite a carga em kg (pode usar vírgula ou ponto, por exemplo `42,5`; deixe vazio para peso do corpo) e as
+   repetições.
+3. Toque em **Confirmar**. A série só é salva quando confirmada.
+
+Se você já fez o mesmo exercício antes, o app mostra a **última vez** como sugestão, em cinza. Ela só vira valor se você
+tocar em **Usar sugestão** e depois em **Confirmar**. Use **+ Série** e **− Série** para mudar quantas séries vai fazer.
+Ao confirmar todas as séries previstas, o exercício é marcado. Você também pode marcar sem registrar cargas, como antes.
+No **Histórico**, toque num treino para ver os exercícios, as séries, as cargas e as repetições.
+
+## 6. Fazer backup dos dados
 
 A partir da versão 1.1.0, o botão **Backup** da tela inicial abre a tela de backup.
 
@@ -114,14 +128,25 @@ Se os dados salvos estiverem danificados, o app mostra uma tela de erro e não g
 
 A restauração não é oferecida na própria tela de erro.
 
-## Atualizar para uma versão nova
+## Como atualizar
 
-Instale o APK da versão nova por cima da atual: o plano, o histórico e o ciclo de semanas são mantidos. Na atualização
-da 1.0.0 para a 1.1.0 não é preciso fazer nada além de instalar. A partir da 1.1.0, exporte um backup antes de atualizar,
-por precaução.
+Quando sair uma versão nova, siga estes passos:
 
-**Não desinstale antes**: desinstalar, ou limpar os dados do app, apaga tudo, e não há backup em nuvem. Só um backup
-exportado por você permite recuperar os dados.
+1. **Exporte um backup** (a partir da versão 1.1.0): **Backup → Exportar backup**. É só por precaução.
+2. **Baixe o APK novo.** Na tela inicial do app, toque em **Verificar atualizações**: o navegador abre a página de
+   versões do KongLift. Baixe o arquivo `KongLift-<versão>.apk` da versão mais recente.
+3. **Abra o arquivo baixado** pelo navegador ou pelo gerenciador de arquivos.
+4. **Toque em Atualizar.**
+
+> **Nunca desinstale a versão antiga.** Desinstalar apaga o plano, o histórico e as cópias de segurança. O app novo é
+> instalado por cima do antigo e mantém tudo.
+
+Dá para atualizar direto de qualquer versão anterior, por exemplo da 1.0.0 para a 1.2.0: plano, ciclo de semanas, treino
+em andamento e histórico são mantidos. Os treinos feitos antes da 1.2.0 aparecem no histórico sem cargas.
+
+O botão **Verificar atualizações** só abre a página no navegador; o app continua sem acesso à internet. Se aparecer o
+aviso de que nenhum navegador está disponível, abra o endereço <https://github.com/EsdrasZero/KongLift/releases> em
+outro aparelho.
 
 Se o Android disser que o app não pode ser atualizado ou que o pacote é incompatível com o instalado, o APK novo foi
 assinado com outra chave. Não desinstale; fale com quem enviou o arquivo.

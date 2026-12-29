@@ -394,3 +394,20 @@ test('ponte Android: séries vão para o arquivo de estado e o histórico para a
   assert.equal(env.window.localStorage.getItem(STORAGE_KEY), null);
   env.window.close();
 });
+
+test('enquanto digita uma série a barra "Finalizar treino" some e a linha em edição é trazida à vista', async () => {
+  const env = await bootOnWorkout(1);
+  openSets(env.document, 0);
+  const scrolled = [];
+  const row = panel(env.document, 0).querySelector('.set-entry');
+  row.scrollIntoView = (options) => scrolled.push(options);
+  field(env.document, 0, 'load').focus();
+  assert.ok(env.document.body.classList.contains('typing'));
+  env.window.dispatchEvent(new env.window.Event('resize'));
+  assert.deepEqual(scrolled, [{ block: 'nearest' }, { block: 'nearest' }]);
+  field(env.document, 0, 'reps').focus();
+  assert.ok(env.document.body.classList.contains('typing'));
+  field(env.document, 0, 'reps').blur();
+  assert.equal(env.document.body.classList.contains('typing'), false);
+  env.window.close();
+});

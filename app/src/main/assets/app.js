@@ -1241,6 +1241,21 @@ export function createApp({
       hideNotice();
       render();
     });
+    const isSetInput = (target) => Boolean(target?.classList?.contains('set-input'));
+    root.addEventListener('focusin', (event) => {
+      if (!isSetInput(event.target)) return;
+      doc.body.classList.add('typing');
+      keepEntryVisible();
+    });
+    root.addEventListener('focusout', (event) => {
+      if (isSetInput(event.target)) doc.body.classList.remove('typing');
+    });
+    win.addEventListener('resize', keepEntryVisible);
+    win.visualViewport?.addEventListener('resize', keepEntryVisible);
+  }
+
+  function keepEntryVisible() {
+    doc.activeElement?.closest?.('.set-entry')?.scrollIntoView?.({ block: 'nearest' });
   }
 
   function enterApp(initialState) {

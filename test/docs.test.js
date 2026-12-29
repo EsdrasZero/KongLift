@@ -215,3 +215,35 @@ test('documentação do backup confere com a interface e com as limitações', (
     assert.match(text, /Guardar cópia e recomeçar[\s\S]{0,200}Restaurar backup/);
   }
 });
+
+test('documentação das cargas e da atualização confere com a interface', () => {
+  const app = read('app/src/main/assets/app.js');
+  const readme = read('README.md');
+  const install = read('docs/INSTALACAO.md');
+  for (const label of ['Confirmar', '+ Série', '− Série', 'Verificar atualizações']) {
+    assert.ok(app.includes(`'${label}'`), `rótulo ausente no app: ${label}`);
+    assert.ok(install.includes(`**${label}**`), `rótulo ausente na INSTALACAO.md: ${label}`);
+  }
+  assert.ok(app.includes('`Usar sugestão: ') && install.includes('**Usar sugestão**'));
+  assert.ok(app.includes('`Séries ${') && install.includes('**Séries**'));
+  const howTo = install.split('## Como atualizar')[1].split('\n## ')[0];
+  const steps = ['Exporte um backup', 'Baixe o APK novo', 'Abra o arquivo baixado', 'Toque em Atualizar'].map((step) => howTo.indexOf(step));
+  assert.ok(steps.every((position, index) => position > (index === 0 ? -1 : steps[index - 1])), `passos fora de ordem: ${steps}`);
+  assert.match(howTo, /\*\*Nunca desinstale a versão antiga\.\*\* Desinstalar apaga/);
+  assert.match(howTo, /1\.0\.0 para a 1\.2\.0/);
+  const nativeUrl = /const val RELEASES_URL = "([^"]+)"/.exec(read('app/src/main/java/br/app/konglift/AndroidUpdatesBridge.kt'))[1];
+  assert.ok(readme.includes(`\`${nativeUrl}\``));
+  assert.match(readme, /\*\*Never uninstall the old\s+version first: uninstalling deletes your data\.\*\*/);
+});
+
+test('README traz o checklist de release e as limitações da 1.2.0', () => {
+  const readme = read('README.md');
+  const checklist = readme.split('Release checklist:')[1].split('Release builds are not debuggable')[0];
+  for (const item of ['**Same certificate**', '**`versionCode` greater**', '**Migration tested from all published versions**', '**Two assets**']) {
+    assert.ok(checklist.includes(`- [ ] ${item}`), item);
+  }
+  assert.ok(checklist.includes('0aa5a8ca632ed43a2550451feb79399413346353f2f61f32cbc53ebe36683e0d'));
+  const limitations = readme.split('## Known limitations')[1].split('\n## ')[0];
+  assert.match(limitations, /Renaming an exercise in the plan splits its\s+history/);
+  assert.match(limitations, /Finished sessions cannot be corrected yet/);
+});

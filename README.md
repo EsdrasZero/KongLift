@@ -1,8 +1,8 @@
 # KongLift
 
 KongLift is an offline Android app for following a strength-training plan. You import the plan from an HTML file,
-tick off exercises as you go, finish the session and keep a history. An optional week cycle shows the target effort
-for the current week, and a backup file lets you move or recover your data. The interface and the plans are in
+record the load and reps of each set (or just tick off exercises), finish the session and keep a history. An optional
+week cycle shows the target effort for the current week, and a backup file lets you move or recover your data. The interface and the plans are in
 Brazilian Portuguese.
 
 <table>
@@ -24,8 +24,8 @@ Each release lists the SHA-256 of the APK. The app needs Android 8.0 (API 26) or
 
 1. Download the APK on your phone and open it from the file manager or the browser's downloads.
 2. If Android asks, allow installs from that source, then tap Install.
-3. To update later, install the newer APK over the existing one. Do not uninstall first: uninstalling deletes your plan
-   and history. Since 1.1.0 you can export a backup before updating, just in case (see [Backup](#backup)).
+3. To update later, install the newer APK over the existing one (see [Updating](#updating)). Do not uninstall first:
+   uninstalling deletes your plan and history.
 
 The APK is not distributed through Google Play. On certified devices in some countries, including Brazil, Android
 now applies developer verification to app installs; see the
@@ -41,10 +41,16 @@ A step-by-step guide in Portuguese, including how to check the SHA-256, is in [d
    from the latest release straight to your phone. The format, the validation rules, every error
    message and a ready-to-use prompt for asking an AI to write a plan are in
    [docs/FORMATO_DO_PLANO.md](docs/FORMATO_DO_PLANO.md) (Portuguese).
-2. **Train.** Open a workout and tick each exercise as you finish it. Every tap is saved immediately; if the app is
-   closed, the session resumes where you left off.
+2. **Train.** Open a workout. Tap "Séries" on an exercise to record each set: load in kg (optional, comma or dot, up to
+   999,99; empty means body weight) and reps (1 to 999), then "Confirmar". A set is saved only when confirmed. The
+   number of sets starts from the plan (the largest number in "séries": "3-4" gives 4) and can be changed with
+   "+ Série" and "− Série". The last time you did the same exercise, in any workout, is shown as a suggestion that you
+   can apply with "Usar sugestão"; it never counts as a recorded value. Confirming all planned sets ticks the exercise;
+   you can also tick exercises by hand without loads. Unticking keeps the sets, and removing a recorded set asks for
+   confirmation. Everything is saved immediately; if the app is closed, the session resumes where you left off.
 3. **Finish.** Tap "Finalizar treino". If some exercises are not ticked, the app asks for confirmation. The session goes
-   to the history with date, time, duration and how many exercises were done.
+   to the history with date, time, duration, how many exercises were done and every recorded set. Tap a session in the
+   history to see its exercises, sets, loads and reps.
 4. **Week cycle (optional).** If the plan has a progression table, the home screen shows "Semana X de N", the target
    effort and guidance for the current phase, and how many different workouts you finished this week. The cycle starts
    with your first finished workout. "Semana anterior" and "Próxima semana" shift it by one week, and after the last week
@@ -62,9 +68,9 @@ The "Backup" button on the home screen opens a screen with three actions.
   app still needs no storage permission. The button is disabled while there is neither a plan nor a history.
 - **Restaurar backup** reads such a file and, after a confirmation that compares today's data with the backup's (plan
   name, number of sessions, export date), replaces **all** current data. It is all-or-nothing: a file that is not JSON,
-  is not a KongLift backup, was truncated or altered (its SHA-256 does not match), is larger than 2 MB, has an unknown
+  is not a KongLift backup, was truncated or altered (its SHA-256 does not match), is larger than 10 MB, has an unknown
   backup format or comes from a newer version of the app is rejected with a specific message, and nothing changes.
-  Backups from older versions are migrated first.
+  Backups made by 1.1.0 are accepted and migrated first.
 - **Desfazer última restauração** appears only when there is a safety copy. Before every replacement the app keeps a
   copy of the current data in its private storage (the three most recent are kept), so a restore can be undone; undoing
   also keeps a copy first, so it can be undone too.
@@ -82,13 +88,29 @@ Good practice:
   already had content (it warns that the file may be incomplete); it only removes the file it created if it is still
   empty.
 
+**Storage limits.** The plan and the session in progress may take up to 1 MB and the history up to 8 MB, which at
+four sessions a week with loads recorded is well over a decade. From 80% the home screen shows a warning asking you to
+export a backup; at the limit, new records are refused with a message and nothing already saved is lost.
+
 **Corrupted data.** If the app cannot read its saved data, it shows an error screen and writes nothing. To recover:
 tap "Guardar cópia e recomeçar" (the unreadable data is kept in a separate file inside the app), then open
 **Backup → Restaurar backup** and pick your latest exported file. Restoring is not offered on the error screen itself.
 
+## Updating
+
+The home screen shows the installed version and a "Verificar atualizações" button, which opens
+`https://github.com/EsdrasZero/KongLift/releases/latest` in your browser. The address is fixed in the app's native code;
+the app itself still has no Internet permission and does not check anything in the background.
+
+To update: export a backup (from 1.1.0 on), download the new APK, open it and tap "Atualizar". **Never uninstall the old
+version first: uninstalling deletes your data.** You can update directly from any earlier version (for example 1.0.0
+straight to 1.2.0); your plan, cycle, session in progress and history are migrated. Sessions recorded before 1.2.0 have
+no loads and are shown that way.
+
 ## Privacy
 
-- The app requests **no permissions**, not even Internet access, and does not contact any server.
+- The app requests **no permissions**, not even Internet access, and does not contact any server. "Verificar
+  atualizações" only hands a fixed address to your browser.
 - There are no accounts, ads, analytics or trackers.
 - Your plan and history are stored only on the device, in the app's private storage. Cloud backup is disabled
   (`allowBackup="false"`), so uninstalling or clearing the app's data deletes them. A backup file is created only when
@@ -97,6 +119,10 @@ tap "Guardar cópia e recomeçar" (the unreadable data is kept in a separate fil
 
 ## Known limitations
 
+- Exercises are matched by name (ignoring accents, case and extra spaces). Renaming an exercise in the plan splits its
+  history: the new name starts without a "last time" suggestion.
+- Finished sessions cannot be corrected yet; check the sets before finishing.
+- Sessions recorded before 1.2.0 have no loads or per-exercise details.
 - The backup file is not encrypted (see [Backup](#backup)).
 - Restoring is not available from the corrupted-data screen; use "Guardar cópia e recomeçar" first.
 - If Android closes the app while the "save as" screen of an export is open, the content is lost: the app reports it
@@ -122,14 +148,22 @@ from `app/src/main/assets/` through `WebViewAssetLoader` at `https://appassets.a
 File access is disabled, navigation to other origins is blocked and the page runs under a strict Content Security Policy.
 
 - `parser.js` turns the imported HTML into a plan (all-or-nothing validation).
-- `state.js` and `cycle.js` hold the session, history and week-cycle rules as pure functions.
-- `storage.js` persists the state through a small native bridge that writes `files/state.json` atomically.
-  The state has a `schemaVersion` (currently 2) with migration from older versions; unreadable data is never
-  overwritten. Safety copies taken before a restore go to `files/state.pre-restore.<timestamp>.json`.
-- `backup.js` builds and validates the backup envelope (`app`, `backupFormat`, `appVersion`, `schemaVersion`,
-  `exportedAt`, `stateSha256`, `state`; the hash is the SHA-256 of the compact JSON of `state`). In the app, export goes
-  through the `AndroidBackup` bridge: the system "create document" picker, writing off the main thread and the result
-  sent back to the page; in a browser it is a regular download. Restore uses the page's file input.
+- `state.js`, `plans.js` and `cycle.js` hold the plans, sets, session, history and week-cycle rules as pure functions.
+  Loads are stored as integer grams (`null` for body weight); each recorded exercise keeps its name and a stable key.
+- `storage.js` persists the data through a small native bridge with atomic writes. The data has a `schemaVersion`
+  (currently 3) with migration from 1 and 2; unreadable data is never overwritten. `files/state.json` holds the plans
+  and the session in progress and points to the history file, `files/history.<n>.json`. A finished session writes a new
+  history file first and then `state.json`, whose atomic write commits the switch; only after that are history files
+  referenced neither by the state nor by a safety copy deleted. Before the first write in schema 3 the old state is kept
+  in `files/state.pre-v3.json`, outside the rotation. Safety copies taken before a restore go to
+  `files/state.pre-restore.<timestamp>.json`.
+- `backup.js` builds and validates the backup. Format 2 has a readable header (`app`, `backupFormat`, `appVersion`,
+  `schemaVersion`, `exportedAt`, `stateSha256`, `historySha256`) and a compact body (`state`, `history`); each hash is the
+  SHA-256 of the compact JSON of its part. Format 1 (1.1.0) is still accepted. In the app, export goes through the
+  `AndroidBackup` bridge: the system "create document" picker, writing off the main thread and the result sent back to
+  the page; in a browser it is a regular download. Restore uses the page's file input.
+- `updates.js` shows the installed version and opens the releases page through the `AndroidUpdates` bridge, whose
+  methods take no arguments.
 - Versions of AGP, Kotlin and libraries are pinned in `gradle/libs.versions.toml`.
 
 ### Prerequisites
@@ -171,6 +205,15 @@ adb exec-out run-as br.app.konglift cat files/state.json   # debug builds only
 `install -r` keeps the app's data, also between debug and release builds, because both use the same key.
 
 ### Releasing
+
+Release checklist:
+
+- [ ] **Same certificate**: SHA-256 `0aa5a8ca632ed43a2550451feb79399413346353f2f61f32cbc53ebe36683e0d` (step 3).
+- [ ] **`versionCode` greater** than every published version (`test/version.test.js` lists them).
+- [ ] **Migration tested from all published versions**: `test/fixtures/compat/` has one state fixture per published
+      version and `npm test` migrates each one straight to the current schema. After publishing, add the new version's
+      fixture (from schema 3 on, the state and its history file) and its `versionCode`; never remove an old fixture.
+- [ ] **Two assets** in the Release: the APK and the sample plan (see below).
 
 Release builds are not debuggable, not minified, and are signed with the local debug key (`~/.android/debug.keystore`,
 `signingConfig` debug). The project has no release keystore of its own.
