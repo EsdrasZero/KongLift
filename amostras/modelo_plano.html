@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<!-- Salve este arquivo em UTF-8. Tamanho máximo aceito pelo app: 2 MB. -->
+<meta charset="utf-8">
+<title>Meu plano de treino</title>
+<!-- Estilos são opcionais: o app ignora <style> e <script>. -->
+</head>
+<body>
+
+<!-- Opcional: título e subtítulo do plano (header h1 e header .lead).
+     Sem o h1, o app usa "Plano de treino". -->
+<header>
+  <h1>Meu plano de treino</h1>
+  <p class="lead">3 sessões por semana · Corpo inteiro</p>
+</header>
+
+<!-- Obrigatório: um <section class="day"> para cada treino, na ordem desejada. -->
+<section class="day">
+  <!-- Obrigatório: nome do treino em .dayhead h2. Opcional: etiqueta curta em .dayhead .tag. -->
+  <div class="dayhead"><h2>Treino A — Superiores</h2><span class="tag">UPPER</span></div>
+  <!-- Opcional: descrição curta em p.focus. -->
+  <p class="focus">Peito, costas e ombros.</p>
+  <!-- Obrigatório: exatamente uma tabela por treino. O cabeçalho fica em <thead>;
+       cada linha do <tbody> é um exercício com 3 células <td>: exercício, séries, repetições.
+       Séries e repetições são texto livre ("3", "8–10", "até a falha"). -->
+  <table>
+    <thead><tr><th>Exercício</th><th>Séries</th><th>Repetições</th></tr></thead>
+    <tbody>
+      <tr><td>Supino reto</td><td>3</td><td>8–10</td></tr>
+      <tr><td>Remada curvada</td><td>3</td><td>8–10</td></tr>
+      <tr><td>Desenvolvimento com halteres</td><td>3</td><td>10–12</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="day">
+  <div class="dayhead"><h2>Treino B — Inferiores</h2><span class="tag">LOWER</span></div>
+  <p class="focus">Quadríceps, posteriores e glúteos.</p>
+  <table>
+    <thead><tr><th>Exercício</th><th>Séries</th><th>Repetições</th></tr></thead>
+    <tbody>
+      <tr><td>Agachamento livre</td><td>4</td><td>6–8</td></tr>
+      <tr><td>Stiff</td><td>3</td><td>10</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- Opcional: ciclo de semanas. Fica FORA de section.day, em uma tabela cujas colunas são
+     exatamente Período, Esforço-alvo e Orientação. Períodos: "Semana N" ou "Semanas N–M",
+     começando na semana 1, sem lacunas nem sobreposição. Apague esta seção se não quiser ciclo. -->
+<section class="panel">
+  <table>
+    <thead><tr><th>Período</th><th>Esforço-alvo</th><th>Orientação</th></tr></thead>
+    <tbody>
+      <tr><td>Semanas 1–2</td><td>3 RIR</td><td>Cargas confortáveis, foco na técnica.</td></tr>
+      <tr><td>Semanas 3–4</td><td>2 RIR</td><td>Aumente a carga aos poucos.</td></tr>
+    </tbody>
+  </table>
+  <!-- Opcional: parágrafos no mesmo bloco viram o texto de ajuda do ciclo. -->
+  <p>RIR = repetições em reserva: quantas repetições ainda caberiam ao fim da série.</p>
+</section>
+
+</body>
+</html>
