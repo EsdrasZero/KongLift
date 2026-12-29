@@ -1,7 +1,7 @@
 import { findSchemaProblem } from './state.js';
 
-export const STORAGE_KEY = 'meutreino.state';
-export const BACKUP_KEY_PREFIX = 'meutreino.backup.';
+export const STORAGE_KEY = 'konglift.state';
+export const BACKUP_KEY_PREFIX = 'konglift.backup.';
 
 export class StorageBlockedError extends Error {
   constructor(message) {

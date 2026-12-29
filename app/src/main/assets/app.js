@@ -16,7 +16,7 @@ const shortDate = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-d
 const clockTime = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
 export function formatDuration(milliseconds) {
-  const totalMinutes = Math.floor(milliseconds / 60000);
+  const totalMinutes = Math.round(milliseconds / 60000);
   if (totalMinutes < 1) return 'menos de 1 min';
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
@@ -97,7 +97,7 @@ export function createApp({
     if (kind === 'info') noticeTimer = win.setTimeout(hideNotice, INFO_NOTICE_MS);
   }
 
-  function confirmDialog({ title, message, confirmLabel, cancelLabel = 'Cancelar' }) {
+  function confirmDialog({ title, message, confirmLabel, cancelLabel = 'Cancelar', destructive = false }) {
     closeOpenDialog?.(false);
     return new Promise((resolve) => {
       const close = (confirmed) => {
@@ -107,7 +107,7 @@ export function createApp({
       };
       const confirmButton = el(
         'button',
-        { type: 'button', className: 'btn btn-primary', 'data-action': 'confirm', onClick: () => close(true) },
+        { type: 'button', className: destructive ? 'btn btn-danger' : 'btn btn-primary', 'data-action': 'confirm', onClick: () => close(true) },
         confirmLabel,
       );
       const overlay = el(
@@ -183,10 +183,17 @@ export function createApp({
       showBack
         ? el('button', { type: 'button', className: 'icon-btn', 'aria-label': 'Voltar', onClick: goBack }, '‹')
         : null,
-      el('h1', { className: 'topbar-title' }, title),
+      typeof title === 'string' ? el('h1', { className: 'topbar-title' }, title) : title,
       action,
     );
   }
+
+  const logo = (className, alt = '') => el('img', { className, src: 'konglift_logo.png', alt });
+
+  const wordmark = () =>
+    el('span', { className: 'wordmark' }, el('span', { className: 'wordmark-kong' }, 'KONG'), el('span', { className: 'wordmark-lift' }, 'LIFT'));
+
+  const brandTitle = () => el('h1', { className: 'topbar-title brand', 'aria-label': 'KongLift' }, logo('brand-logo'), wordmark());
 
   const screen = (...children) => el('section', { className: 'screen' }, ...children);
   const content = (...children) => el('div', { className: 'content' }, ...children);
@@ -198,11 +205,12 @@ export function createApp({
   function homeScreen() {
     if (!state.plan) {
       return screen(
-        topBar('Meu Treino'),
+        topBar(brandTitle()),
         content(
           el(
             'div',
             { className: 'card empty' },
+            logo('empty-logo', 'KongLift'),
             el('h2', {}, 'Nenhum plano carregado'),
             el('p', { className: 'muted' }, 'Importe o arquivo HTML do seu plano de treino para começar.'),
             importButton('Importar plano', 'btn btn-primary btn-block'),
@@ -212,7 +220,7 @@ export function createApp({
     }
     const { plan } = state;
     return screen(
-      topBar('Meu Treino', { action: importButton('Importar', 'btn btn-on-dark') }),
+      topBar(brandTitle(), { action: importButton('Importar', 'btn btn-on-dark') }),
       content(
         el(
           'div',
@@ -349,6 +357,7 @@ export function createApp({
         title: 'Outro treino em andamento',
         message: `“${otherWorkout.name}” está em andamento (${session.done.length}/${otherWorkout.exercises.length}). Descartar esse progresso e começar este treino?`,
         confirmLabel: 'Descartar e começar',
+        destructive: true,
       });
       if (!confirmed) return;
       baseState = discardActiveSession(state);
@@ -460,6 +469,7 @@ export function createApp({
       title: 'Substituir plano?',
       message: `O plano atual (“${state.plan.title}”) será substituído por “${newPlan.title}”, com ${plural(newPlan.workouts.length, 'treino', 'treinos')} e ${plural(exerciseCount, 'exercício', 'exercícios')}. O histórico será mantido.${sessionWarning}`,
       confirmLabel: 'Substituir plano',
+      destructive: true,
     });
   }
 
@@ -514,7 +524,7 @@ export function createApp({
     const rawView = el('textarea', { className: 'raw', readonly: true, rows: 8, 'aria-label': 'Dados salvos, sem alteração' });
     rawView.value = raw;
     return screen(
-      topBar('Meu Treino'),
+      topBar(brandTitle()),
       content(
         el(
           'div',
@@ -538,6 +548,7 @@ export function createApp({
       title: 'Recomeçar do zero?',
       message: 'Os dados atuais serão guardados como cópia de segurança neste aparelho e o app recomeçará sem plano e sem histórico.',
       confirmLabel: 'Guardar cópia e recomeçar',
+      destructive: true,
     });
     if (!confirmed) return;
     try {

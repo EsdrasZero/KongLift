@@ -1,4 +1,4 @@
-package br.app.meutreino
+package br.app.konglift
 
 import android.content.ActivityNotFoundException
 import android.content.pm.ApplicationInfo
@@ -19,8 +19,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 
-private const val SYSTEM_BAR_COLOR = 0xFF142B40.toInt()
-private const val PAGE_BACKGROUND_COLOR = 0xFFF3F6F8.toInt()
 private const val DEFAULT_ACCEPT_TYPE = "text/html"
 private const val BACK_SCRIPT =
     "typeof window.handleAndroidBack === 'function' && window.handleAndroidBack() === true"
@@ -66,7 +64,7 @@ class MainActivity : ComponentActivity() {
 
     private fun createWebView(): WebView =
         WebView(this).apply {
-            setBackgroundColor(PAGE_BACKGROUND_COLOR)
+            setBackgroundColor(getColor(R.color.background))
             with(settings) {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -87,7 +85,7 @@ class MainActivity : ComponentActivity() {
 
     private fun createContainer(content: WebView): FrameLayout =
         FrameLayout(this).apply {
-            setBackgroundColor(SYSTEM_BAR_COLOR)
+            setBackgroundColor(getColor(R.color.background))
             addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
                 val bars =

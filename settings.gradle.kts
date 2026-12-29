@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MeuTreino"
+rootProject.name = "KongLift"
 include(":app")

@@ -1,4 +1,4 @@
-package br.app.meutreino
+package br.app.konglift
 
 import org.junit.Assert.assertEquals
 import org.junit.Test

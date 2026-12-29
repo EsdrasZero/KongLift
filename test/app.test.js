@@ -281,17 +281,21 @@ test('arquivo que não é UTF-8 é rejeitado sem gravar', async () => {
   env.window.close();
 });
 
+const isOwnLogo = (node) =>
+  node.tagName === 'IMG' && node.getAttribute('src') === 'konglift_logo.png' && Boolean(node.closest('.topbar, .empty'));
+const foreignNodes = (root) => [...root.querySelectorAll('img, script, b')].filter((node) => !isOwnLogo(node));
+
 test('conteúdo hostil é exibido como texto e nenhum script executa', async () => {
   const env = bootApp();
   await importAndWait(env.window, readHostile());
   assert.equal(env.window.__pwned, undefined);
   const root = env.document.getElementById('app');
-  assert.equal(root.querySelectorAll('img, script, b').length, 0);
+  assert.deepEqual(foreignNodes(root), []);
   assert.equal(cardFor(env.document, 0).querySelector('.card-title').textContent, 'Dia <b>1</b>');
   cardFor(env.document, 0).click();
   const names = [...env.document.querySelectorAll('.exercise-name')].map((node) => node.textContent);
   assert.deepEqual(names, ['<img src=x onerror="window.__pwned=\'texto\'">', 'Remada']);
-  assert.equal(root.querySelectorAll('img, script, b').length, 0);
+  assert.deepEqual(foreignNodes(root), []);
   assert.equal(env.window.__pwned, undefined);
   env.window.close();
 });
@@ -361,9 +365,13 @@ test('"Concluído hoje" desaparece no dia seguinte', async () => {
   env.window.close();
 });
 
-test('formatação de duração', () => {
-  assert.equal(formatDuration(30000), 'menos de 1 min');
+test('formatação de duração arredonda para o minuto mais próximo', () => {
+  assert.equal(formatDuration(29_999), 'menos de 1 min');
+  assert.equal(formatDuration(30_000), '1 min');
+  assert.equal(formatDuration(4 * 60000 + 29_999), '4 min');
+  assert.equal(formatDuration(4 * 60000 + 45_000), '5 min');
   assert.equal(formatDuration(42 * 60000), '42 min');
+  assert.equal(formatDuration(59 * 60000 + 30_000), '1 h 00 min');
   assert.equal(formatDuration(65 * 60000), '1 h 05 min');
 });
 

@@ -3,16 +3,16 @@ plugins {
 }
 
 android {
-    namespace = "br.app.meutreino"
+    namespace = "br.app.konglift"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
     buildToolsVersion = libs.versions.android.buildTools.get()
 
     defaultConfig {
-        applicationId = "br.app.meutreino"
+        applicationId = "br.app.konglift"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
     }
 
     compileOptions {

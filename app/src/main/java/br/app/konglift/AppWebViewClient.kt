@@ -1,4 +1,4 @@
-package br.app.meutreino
+package br.app.konglift
 
 import android.net.Uri
 import android.webkit.RenderProcessGoneDetail

@@ -1,4 +1,4 @@
-package br.app.meutreino
+package br.app.konglift
 
 object StorageEnvelope {
     fun encode(result: LoadResult): String =

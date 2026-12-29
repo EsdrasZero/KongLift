@@ -1,12 +1,23 @@
-# Meu Treino
+# KongLift
 
 App Android offline para acompanhar um plano de treino importado de um arquivo HTML.
 Uma única Activity hospeda uma WebView em tela cheia. A WebView serve um app web em JavaScript puro
 a partir de `app/src/main/assets/`, pela origem `https://appassets.androidplatform.net` (`WebViewAssetLoader`, nunca `file://`).
 
-- applicationId: `br.app.meutreino`
+- applicationId e namespace: `br.app.konglift`; versão 1.0.0 (versionCode 1)
 - minSdk 26; compileSdk/targetSdk 37
 - O app não declara permissões nem INTERNET, e a navegação para outras origens é bloqueada.
+
+## Identidade visual
+
+- Tema escuro único. A paleta fica em tokens no `:root` de `style.css`: `--accent` `#BEFC38` (texto sobre ele em `#08090B`),
+  `--bg` `#08090B`, `--surface` `#17191D`, `--text` `#F5F5F5`, `--text-muted` `#9CA3AF` e `--alert` `#FF4757`.
+  `--record` (`#FF7A30`) está reservado a recordes pessoais e não é usado.
+- O teste `test/palette.test.js` verifica a paleta, o contraste mínimo de 4.5:1 nos pares de texto usados,
+  a ausência de cores fora da paleta e de cores da paleta anterior em assets, recursos e código nativo.
+- Os arquivos-fonte da marca ficam em `marca/`. O ícone adaptativo usa fundo `#08090B` e o PNG de 432×432
+  como foreground e monochrome; o logo vai para `app/src/main/assets/konglift_logo.png`.
+- O KongLift é um app novo para o Android: os dados do antigo `br.app.meutreino` não são migrados.
 
 ## Pré-requisitos
 
@@ -62,7 +73,7 @@ npm run serve   # http://127.0.0.1:8080
 ADB=~/Android/Sdk/platform-tools/adb
 $ADB devices -l                                   # deve haver exatamente um dispositivo
 $ADB install -r app/build/outputs/apk/debug/app-debug.apk
-$ADB shell am start -n br.app.meutreino/.MainActivity
+$ADB shell am start -n br.app.konglift/.MainActivity
 $ADB push amostras/treino_readaptacao.html /sdcard/Download/   # amostra para importar pelo seletor
 ```
 
@@ -70,7 +81,7 @@ Em aparelhos Xiaomi/HyperOS, pode ser preciso ativar "Instalar via USB" nas opç
 O `install -r` preserva os dados do app. Os dados ficam em `files/state.json`, que pode ser inspecionado num build de debug com:
 
 ```bash
-$ADB exec-out run-as br.app.meutreino cat files/state.json
+$ADB exec-out run-as br.app.konglift cat files/state.json
 ```
 
 ## Formato do HTML aceito
@@ -111,7 +122,7 @@ Regras:
   a importação precisa ser repetida. Nada é gravado parcialmente.
 - **Estado corrompido:** se o `state.json` não puder ser lido ou tiver um `schemaVersion` desconhecido, o app não grava nada por cima
   e preserva o arquivo bruto.
-- **Duração:** é exibida em minutos inteiros, truncados para baixo (4 min 45 s aparece como "4 min"; menos de 1 min aparece como "menos de 1 min").
+- **Duração:** é arredondada para o minuto mais próximo (4 min 45 s aparece como "5 min"; abaixo de 30 s aparece como "menos de 1 min").
 - **Horizontal:** funciona sem recriar a Activity, mas a altura útil fica pequena (cabeçalho e botão fixo ocupam espaço).
 - **HyperOS (POCO X8 Pro, Android 17):** ao voltar do seletor de arquivos, o sistema registra
   `E ActivityThread: fail in deliverResultsIfNeeded java.lang.NullPointerException … Bundle.getString(…)`,
