@@ -11,7 +11,22 @@ import {
   finishActiveSession,
   latestCompletionToday,
   activePlan,
+  exerciseKey,
+  exerciseLog,
+  formatLoad,
+  initialSetCount,
+  lastExecution,
+  loadInputValue,
+  parseLoad,
+  parseReps,
+  recordSet,
+  removeSet,
+  setPlannedSets,
+  sessionSetCount,
+  SetInputError,
+  MAX_SETS_PER_EXERCISE,
 } from './state.js';
+import { selectUpdateIO } from './updates.js';
 import {
   MAX_BACKUP_BYTES,
   BackupFormatError,
@@ -46,12 +61,16 @@ export function parseRoute(hash) {
   const workoutMatch = /^#\/treino\/(\d+)$/.exec(hash);
   if (workoutMatch) return { name: 'workout', workoutIndex: Number(workoutMatch[1]) };
   if (hash === '#/historico') return { name: 'history' };
+  const entryMatch = /^#\/historico\/(\d+)$/.exec(hash);
+  if (entryMatch) return { name: 'history-entry', index: Number(entryMatch[1]) };
   if (hash === '#/concluido') return { name: 'finished' };
   if (hash === '#/backup') return { name: 'backup' };
   return { name: 'home' };
 }
 
 const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+export const describeSet = (set) => `${formatLoad(set.loadGrams)} × ${set.reps}`;
 
 const toHex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
@@ -68,6 +87,7 @@ export function createApp({
   now = () => Date.now(),
   digest = (bytes) => win.crypto.subtle.digest('SHA-256', bytes),
   backupIO = selectBackupIO(win),
+  updateIO = selectUpdateIO(win),
 }) {
   const doc = win.document;
   const root = doc.getElementById('app');
@@ -76,6 +96,7 @@ export function createApp({
   const backupInput = doc.getElementById('backup-file');
   let state = null;
   let refreshScreen = null;
+  let renderOpenPanel = null;
   let closeOpenDialog = null;
   let noticeTimer = null;
   let listenersAttached = false;
@@ -182,6 +203,7 @@ export function createApp({
 
   function render() {
     refreshScreen = null;
+    renderOpenPanel = null;
     root.replaceChildren(buildScreen(parseRoute(win.location.hash)));
     doc.documentElement.scrollTop = 0;
   }
@@ -194,6 +216,9 @@ export function createApp({
       return workoutScreen(route.workoutIndex);
     }
     if (route.name === 'history') return historyScreen();
+    if (route.name === 'history-entry') {
+      return route.index < state.history.length ? historyEntryScreen(route.index) : historyScreen();
+    }
     if (route.name === 'finished' && state.history.length > 0) return finishedScreen(state.history.at(-1));
     return homeScreen();
   }
@@ -239,6 +264,7 @@ export function createApp({
             importButton('Importar plano', 'btn btn-primary btn-block'),
           ),
           backupButton(),
+          appInfo(),
         ),
       );
     }
@@ -251,6 +277,7 @@ export function createApp({
           el('h2', { className: 'plan-title' }, plan.title),
           plan.subtitle ? el('p', { className: 'muted' }, plan.subtitle) : null,
         ),
+        limitWarning(),
         cycleCard(),
         el(
           'ul',
@@ -263,8 +290,58 @@ export function createApp({
           `Histórico (${state.history.length})`,
         ),
         backupButton(),
+        appInfo(),
       ),
     );
+  }
+
+  function storageUsagePercent() {
+    let usage;
+    try {
+      usage = storage.usage?.();
+    } catch {
+      usage = null;
+    }
+    if (!usage) return null;
+    const ratio = Math.max(usage.stateBytes / usage.maxStateBytes, usage.historyBytes / usage.maxHistoryBytes);
+    return { percent: Math.min(100, Math.ceil(ratio * 100)), nearLimit: usage.nearLimit };
+  }
+
+  function limitWarning() {
+    const usage = storageUsagePercent();
+    if (!usage?.nearLimit) return null;
+    return el(
+      'section',
+      { className: 'card limit-card', role: 'status', 'data-section': 'limit' },
+      el('h2', { className: 'card-title' }, 'Armazenamento quase cheio'),
+      el(
+        'p',
+        {},
+        `Os dados do app ocupam ${usage.percent}% do limite. Exporte um backup agora; ao atingir o limite, novos registros não poderão ser salvos.`,
+      ),
+    );
+  }
+
+  function appInfo() {
+    return el(
+      'footer',
+      { className: 'app-info', 'data-section': 'app-info' },
+      el('p', { className: 'muted' }, `KongLift ${updateIO.installedVersion()}`),
+      el(
+        'button',
+        { type: 'button', className: 'btn btn-secondary btn-block', 'data-action': 'check-updates', onClick: onCheckUpdates },
+        'Verificar atualizações',
+      ),
+    );
+  }
+
+  function onCheckUpdates() {
+    if (!updateIO.openReleases()) {
+      showNotice(
+        'Nenhum navegador disponível para abrir a página de versões. Acesse github.com/EsdrasZero/KongLift/releases por outro aparelho.',
+        'error',
+      );
+    }
   }
 
   function backupButton() {
@@ -408,6 +485,8 @@ export function createApp({
   function workoutScreen(index) {
     const workout = activePlan(state).workouts[index];
     const total = workout.exercises.length;
+    const openPanels = new Set();
+    const plannedDraft = new Map();
     const conflictNote = el('p', { className: 'note' });
     const progressText = el('p', { className: 'progress-text', 'aria-live': 'polite' });
     const progressMeter = el('progress', { className: 'progress-meter', max: total, value: 0 });
@@ -424,45 +503,225 @@ export function createApp({
         onChange: (event) => onToggle(index, position, event.currentTarget),
       }),
     );
+    const setsToggles = workout.exercises.map((exercise, position) =>
+      el('button', {
+        type: 'button',
+        className: 'sets-toggle',
+        'data-action': 'sets',
+        'data-position': position,
+        'aria-expanded': 'false',
+        'aria-controls': `sets-${position}`,
+        onClick: () => togglePanel(position),
+      }),
+    );
+    const panels = workout.exercises.map((exercise, position) =>
+      el('div', { className: 'sets-panel', id: `sets-${position}`, 'data-position': position, hidden: true }),
+    );
     const items = workout.exercises.map((exercise, position) =>
       el(
         'li',
         { className: 'exercise' },
         el(
-          'label',
-          { className: 'exercise-label' },
-          checkboxes[position],
+          'div',
+          { className: 'exercise-row' },
           el(
-            'span',
-            { className: 'exercise-text' },
-            el('span', { className: 'exercise-name' }, exercise.name),
-            el('span', { className: 'exercise-meta' }, `${exercise.sets} ${exercise.sets === '1' ? 'série' : 'séries'} · ${exercise.reps} reps`),
+            'label',
+            { className: 'exercise-label' },
+            checkboxes[position],
+            el(
+              'span',
+              { className: 'exercise-text' },
+              el('span', { className: 'exercise-name' }, exercise.name),
+              el('span', { className: 'exercise-meta' }, `${exercise.sets} ${exercise.sets === '1' ? 'série' : 'séries'} · ${exercise.reps} reps`),
+            ),
           ),
+          setsToggles[position],
         ),
+        panels[position],
       ),
     );
 
+    const ownSession = () => (state.activeSession?.workoutIndex === index ? state.activeSession : null);
+    const loggedSets = (position) => exerciseLog(ownSession(), position)?.sets ?? [];
+    const plannedFor = (position) =>
+      Math.max(
+        exerciseLog(ownSession(), position)?.planned ?? plannedDraft.get(position) ?? initialSetCount(workout.exercises[position].sets),
+        loggedSets(position).length,
+      );
+
+    function togglePanel(position) {
+      const open = !openPanels.has(position);
+      if (open) openPanels.add(position);
+      else openPanels.delete(position);
+      setsToggles[position].setAttribute('aria-expanded', String(open));
+      panels[position].hidden = !open;
+      if (open) renderPanel(position);
+    }
+
+    function renderPanel(position, { focusEntry = false } = {}) {
+      const exercise = workout.exercises[position];
+      const sets = loggedSets(position);
+      const planned = plannedFor(position);
+      const last = lastExecution(state, exerciseKey(exercise.name));
+      const error = el('p', { className: 'set-error', role: 'alert', hidden: true });
+      const rows = sets.map((set, setIndex) =>
+        el(
+          'li',
+          { className: 'set-row set-saved' },
+          el('span', { className: 'set-label' }, `Série ${setIndex + 1}`),
+          el('span', { className: 'set-value' }, describeSet(set)),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'set-remove',
+              'data-action': 'remove-set',
+              'aria-label': `Remover série ${setIndex + 1}`,
+              onClick: () => onRemoveSet(index, position, setIndex),
+            },
+            'Remover',
+          ),
+        ),
+      );
+      let loadInput = null;
+      if (sets.length < planned) {
+        const suggestion = last ? last.sets[Math.min(sets.length, last.sets.length - 1)] : null;
+        const number = sets.length + 1;
+        loadInput = el('input', {
+          type: 'text',
+          inputmode: 'decimal',
+          autocomplete: 'off',
+          enterkeyhint: 'next',
+          className: 'set-input',
+          'data-field': 'load',
+          'aria-label': `Carga da série ${number} em kg (vazio = peso do corpo)`,
+          placeholder: suggestion ? loadInputValue(suggestion.loadGrams) || 'corpo' : 'kg',
+        });
+        const repsInput = el('input', {
+          type: 'text',
+          inputmode: 'numeric',
+          pattern: '[0-9]*',
+          autocomplete: 'off',
+          enterkeyhint: 'done',
+          className: 'set-input',
+          'data-field': 'reps',
+          'aria-label': `Repetições da série ${number}`,
+          placeholder: suggestion ? String(suggestion.reps) : 'reps',
+        });
+        const confirm = () => onConfirmSet(index, position, { loadInput, repsInput, planned, error });
+        loadInput.addEventListener('keydown', (event) => event.key === 'Enter' && repsInput.focus());
+        repsInput.addEventListener('keydown', (event) => event.key === 'Enter' && confirm());
+        rows.push(
+          el(
+            'li',
+            { className: 'set-row set-entry' },
+            el('span', { className: 'set-label' }, `Série ${number}`),
+            el('span', { className: 'set-fields' }, loadInput, el('span', { className: 'set-unit' }, 'kg ×'), repsInput),
+            el('button', { type: 'button', className: 'btn btn-primary set-confirm', 'data-action': 'confirm-set', onClick: confirm }, 'Confirmar'),
+          ),
+        );
+        if (suggestion) {
+          rows.push(
+            el(
+              'li',
+              { className: 'set-row set-suggestion-row' },
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'set-use-suggestion',
+                  'data-action': 'use-suggestion',
+                  onClick: () => {
+                    loadInput.value = loadInputValue(suggestion.loadGrams);
+                    repsInput.value = String(suggestion.reps);
+                    repsInput.focus();
+                  },
+                },
+                `Usar sugestão: ${describeSet(suggestion)}`,
+              ),
+            ),
+          );
+        }
+      }
+      for (let pending = sets.length + 2; pending <= planned; pending += 1) {
+        rows.push(el('li', { className: 'set-row set-pending' }, el('span', { className: 'set-label' }, `Série ${pending}`), el('span', { className: 'set-value' }, '—')));
+      }
+      const lastLine = last
+        ? el(
+            'p',
+            { className: 'last-execution', 'data-section': 'last-execution' },
+            `Última vez (${shortDate.format(last.finishedAt)}): ${last.sets.map(describeSet).join(' · ')}`,
+          )
+        : null;
+      const controls = el(
+        'div',
+        { className: 'set-controls' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary',
+            'data-action': 'fewer-sets',
+            disabled: planned <= Math.max(1, sets.length),
+            onClick: () => onChangePlanned(position, planned - 1),
+          },
+          '− Série',
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary',
+            'data-action': 'more-sets',
+            disabled: planned >= MAX_SETS_PER_EXERCISE,
+            onClick: () => onChangePlanned(position, planned + 1),
+          },
+          '+ Série',
+        ),
+      );
+      panels[position].replaceChildren(...[lastLine, el('ol', { className: 'set-list' }, rows), error, controls].filter(Boolean));
+      if (focusEntry) loadInput?.focus();
+    }
+
+    function onChangePlanned(position, planned) {
+      plannedDraft.set(position, planned);
+      try {
+        const next = setPlannedSets(state, index, position, planned);
+        if (next !== state) commit(next);
+      } catch (error) {
+        showNotice(describeError(error), 'error');
+      }
+      refresh();
+      renderPanel(position);
+    }
+
     function refresh() {
       const session = state.activeSession;
-      const ownSession = session?.workoutIndex === index ? session : null;
-      const done = new Set(ownSession?.done ?? []);
+      const own = ownSession();
+      const done = new Set(own?.done ?? []);
+      const setCount = sessionSetCount(own);
       checkboxes.forEach((checkbox, position) => {
         checkbox.checked = done.has(position);
         items[position].classList.toggle('done', done.has(position));
+        setsToggles[position].textContent = `Séries ${loggedSets(position).length}/${plannedFor(position)}`;
       });
-      progressText.textContent = ownSession
-        ? `${done.size} de ${total} feitos · iniciado às ${clockTime.format(ownSession.startedAt)}`
+      progressText.textContent = own
+        ? `${done.size} de ${total} feitos · iniciado às ${clockTime.format(own.startedAt)}${setCount > 0 ? ` · ${plural(setCount, 'série', 'séries')}` : ''}`
         : `0 de ${total} feitos`;
       progressMeter.value = done.size;
-      finishButton.disabled = done.size === 0;
-      conflictNote.hidden = !session || Boolean(ownSession);
+      finishButton.disabled = done.size === 0 && setCount === 0;
+      conflictNote.hidden = !session || Boolean(own);
       conflictNote.textContent = conflictNote.hidden
         ? ''
-        : `“${activePlan(state).workouts[session.workoutIndex].name}” está em andamento. Marcar um exercício aqui vai pedir para descartá-lo.`;
+        : `“${activePlan(state).workouts[session.workoutIndex].name}” está em andamento. Marcar um exercício ou registrar uma série aqui vai pedir para descartá-lo.`;
     }
 
     refresh();
     refreshScreen = refresh;
+    renderOpenPanel = (position, options) => {
+      refresh();
+      if (openPanels.has(position)) renderPanel(position, options);
+    };
     return screen(
       topBar('Treino', { showBack: true }),
       content(
@@ -483,21 +742,27 @@ export function createApp({
     );
   }
 
+  const conflictsWith = (workoutIndex) => Boolean(state.activeSession) && state.activeSession.workoutIndex !== workoutIndex;
+
+  async function discardOtherSession() {
+    const session = state.activeSession;
+    const otherWorkout = activePlan(state).workouts[session.workoutIndex];
+    const sets = sessionSetCount(session);
+    const confirmed = await confirmDialog({
+      title: 'Outro treino em andamento',
+      message: `“${otherWorkout.name}” está em andamento (${session.done.length}/${otherWorkout.exercises.length}${
+        sets > 0 ? `, ${plural(sets, 'série registrada', 'séries registradas')}` : ''
+      }). Descartar esse progresso e começar este treino?`,
+      confirmLabel: 'Descartar e começar',
+      destructive: true,
+    });
+    return confirmed ? discardActiveSession(state) : null;
+  }
+
   async function onToggle(workoutIndex, position, checkbox) {
     checkbox.checked = !checkbox.checked;
-    const session = state.activeSession;
-    let baseState = state;
-    if (session && session.workoutIndex !== workoutIndex) {
-      const otherWorkout = activePlan(state).workouts[session.workoutIndex];
-      const confirmed = await confirmDialog({
-        title: 'Outro treino em andamento',
-        message: `“${otherWorkout.name}” está em andamento (${session.done.length}/${otherWorkout.exercises.length}). Descartar esse progresso e começar este treino?`,
-        confirmLabel: 'Descartar e começar',
-        destructive: true,
-      });
-      if (!confirmed) return;
-      baseState = discardActiveSession(state);
-    }
+    const baseState = conflictsWith(workoutIndex) ? await discardOtherSession() : state;
+    if (!baseState) return;
     try {
       commit(toggleExercise(baseState, workoutIndex, position, now()));
     } catch (error) {
@@ -506,9 +771,51 @@ export function createApp({
     refreshScreen?.();
   }
 
+  async function onConfirmSet(workoutIndex, position, { loadInput, repsInput, planned, error }) {
+    let set;
+    try {
+      set = { loadGrams: parseLoad(loadInput.value), reps: parseReps(repsInput.value) };
+    } catch (failure) {
+      if (!(failure instanceof SetInputError)) throw failure;
+      error.textContent = failure.message;
+      error.hidden = false;
+      (/Carga/.test(failure.message) ? loadInput : repsInput).focus();
+      return;
+    }
+    const baseState = conflictsWith(workoutIndex) ? await discardOtherSession() : state;
+    if (!baseState) return;
+    try {
+      commit(recordSet(baseState, workoutIndex, position, set, planned, now()));
+    } catch (failure) {
+      showNotice(describeError(failure), 'error');
+      return;
+    }
+    renderOpenPanel?.(position, { focusEntry: true });
+  }
+
+  async function onRemoveSet(workoutIndex, position, setIndex) {
+    const exercise = activePlan(state).workouts[workoutIndex].exercises[position];
+    const set = exerciseLog(state.activeSession, position)?.sets[setIndex];
+    if (!set) return;
+    const confirmed = await confirmDialog({
+      title: 'Remover série?',
+      message: `Série ${setIndex + 1} de “${exercise.name}”: ${describeSet(set)}. Esta série registrada será apagada.`,
+      confirmLabel: 'Remover série',
+      destructive: true,
+    });
+    if (!confirmed) return;
+    try {
+      commit(removeSet(state, workoutIndex, position, setIndex));
+    } catch (failure) {
+      showNotice(describeError(failure), 'error');
+      return;
+    }
+    renderOpenPanel?.(position);
+  }
+
   async function onFinish(workoutIndex) {
     const session = state.activeSession;
-    if (!session || session.workoutIndex !== workoutIndex || session.done.length === 0) return;
+    if (!session || session.workoutIndex !== workoutIndex || (session.done.length === 0 && sessionSetCount(session) === 0)) return;
     const total = activePlan(state).workouts[workoutIndex].exercises.length;
     const missing = total - session.done.length;
     if (missing > 0) {
@@ -547,6 +854,7 @@ export function createApp({
             fact('Duração', formatDuration(entry.finishedAt - entry.startedAt)),
             fact('Horário', `${clockTime.format(entry.startedAt)} – ${clockTime.format(entry.finishedAt)}`),
             fact('Exercícios', `${entry.done} de ${entry.total} feitos`),
+            entrySetCount(entry) > 0 ? fact('Séries', plural(entrySetCount(entry), 'registrada', 'registradas')) : null,
           ),
         ),
         el('button', { type: 'button', className: 'btn btn-primary btn-block', onClick: goBack }, 'Voltar ao início'),
@@ -554,42 +862,90 @@ export function createApp({
     );
   }
 
+  function historyItem(entry, index) {
+    const meta = [
+      shortDate.format(entry.finishedAt),
+      clockTime.format(entry.finishedAt),
+      formatDuration(entry.finishedAt - entry.startedAt),
+      entry.cycleWeek ? `Semana ${entry.cycleWeek}` : null,
+    ];
+    return el(
+      'button',
+      { type: 'button', className: 'card history-item', 'data-entry': index, onClick: () => navigate(`#/historico/${index}`) },
+      el(
+        'span',
+        { className: 'history-main' },
+        el('span', { className: 'card-title' }, entry.workoutName),
+        el('span', { className: 'meta' }, meta.filter(Boolean).join(' · ')),
+      ),
+      el('span', { className: `badge ${entry.done === entry.total ? 'badge-done' : 'badge-partial'}` }, `${entry.done}/${entry.total}`),
+    );
+  }
+
   function historyScreen() {
-    const entries = [...state.history].reverse();
+    const last = state.history.length - 1;
     return screen(
       topBar('Histórico', { showBack: true }),
       content(
-        entries.length === 0
+        state.history.length === 0
           ? el('p', { className: 'card empty muted' }, 'Nenhuma sessão finalizada ainda.')
           : el(
               'ul',
               { className: 'history-list' },
-              entries.map((entry) =>
+              [...state.history].reverse().map((entry, position) => el('li', {}, historyItem(entry, last - position))),
+            ),
+      ),
+    );
+  }
+
+  const entrySetCount = (entry) => (entry.exercises ?? []).reduce((sum, exercise) => sum + exercise.sets.length, 0);
+
+  function historyEntryScreen(index) {
+    const entry = state.history[index];
+    return screen(
+      topBar('Sessão', { showBack: true }),
+      content(
+        el(
+          'div',
+          { className: 'card history-detail' },
+          el('h2', { className: 'card-title' }, entry.workoutName),
+          el(
+            'dl',
+            { className: 'facts' },
+            fact('Data', capitalize(longDate.format(entry.finishedAt))),
+            fact('Horário', `${clockTime.format(entry.startedAt)} – ${clockTime.format(entry.finishedAt)}`),
+            fact('Duração', formatDuration(entry.finishedAt - entry.startedAt)),
+            entry.cycleWeek ? fact('Semana', String(entry.cycleWeek)) : null,
+            fact('Exercícios', `${entry.done} de ${entry.total} feitos`),
+            entry.exercises ? fact('Séries', String(entrySetCount(entry))) : null,
+          ),
+        ),
+        entry.exercises === null
+          ? el(
+              'p',
+              { className: 'card muted', 'data-section': 'no-details' },
+              'Sessão registrada antes da versão 1.2.0: sem detalhes de exercícios, séries e cargas.',
+            )
+          : el(
+              'ul',
+              { className: 'detail-list' },
+              entry.exercises.map((exercise) =>
                 el(
                   'li',
-                  { className: 'card history-item' },
+                  { className: `card detail-exercise${exercise.done ? ' done' : ''}` },
                   el(
                     'span',
-                    { className: 'history-main' },
-                    el('span', { className: 'card-title' }, entry.workoutName),
-                    el(
-                      'span',
-                      { className: 'meta' },
-                      [
-                        shortDate.format(entry.finishedAt),
-                        clockTime.format(entry.finishedAt),
-                        formatDuration(entry.finishedAt - entry.startedAt),
-                        entry.cycleWeek ? `Semana ${entry.cycleWeek}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · '),
-                    ),
+                    { className: 'card-head' },
+                    el('span', { className: 'exercise-name' }, exercise.name),
+                    el('span', { className: 'meta' }, exercise.done ? 'Feito' : 'Não marcado'),
                   ),
-                  el(
-                    'span',
-                    { className: `badge ${entry.done === entry.total ? 'badge-done' : 'badge-partial'}` },
-                    `${entry.done}/${entry.total}`,
-                  ),
+                  exercise.sets.length > 0
+                    ? el(
+                        'ol',
+                        { className: 'detail-sets' },
+                        exercise.sets.map((set, setIndex) => el('li', {}, `Série ${setIndex + 1}: ${describeSet(set)}`)),
+                      )
+                    : el('p', { className: 'meta' }, 'Sem séries registradas'),
                 ),
               ),
             ),
@@ -607,6 +963,11 @@ export function createApp({
     );
   }
 
+  function usageFact() {
+    const usage = storageUsagePercent();
+    return usage ? fact('Espaço usado', `${usage.percent}% do limite`) : [];
+  }
+
   function backupScreen() {
     const canExport = hasBackupContent(state);
     return screen(
@@ -616,7 +977,7 @@ export function createApp({
           'section',
           { className: 'card backup-card', 'data-section': 'current' },
           el('h2', { className: 'card-title' }, 'Dados atuais'),
-          summaryFacts(summarizeState(state)),
+          summaryFacts(summarizeState(state), ...usageFact()),
         ),
         el(
           'section',

@@ -129,6 +129,18 @@ export function createFakeBackupIO(result = (name) => ({ status: 'downloaded', n
   };
 }
 
+export function createFakeUpdateIO({ version = '1.2.0', opens = true } = {}) {
+  return {
+    opened: 0,
+    opens,
+    installedVersion: () => version,
+    openReleases() {
+      this.opened += 1;
+      return this.opens;
+    },
+  };
+}
+
 export function bootApp({
   raw = null,
   entries = null,
@@ -136,6 +148,7 @@ export function bootApp({
   wrapStorage = (storage) => storage,
   bridge = null,
   backupIO = createFakeBackupIO(),
+  updateIO = createFakeUpdateIO(),
 } = {}) {
   const window = createWindow();
   if (entries !== null) Object.entries(entries).forEach(([key, value]) => window.localStorage.setItem(key, value));
@@ -148,6 +161,7 @@ export function bootApp({
     now: () => clock.now(),
     digest: (bytes) => webcrypto.subtle.digest('SHA-256', bytes),
     backupIO: typeof backupIO === 'function' ? backupIO(window) : backupIO,
+    updateIO,
   });
   const loaded = app.start();
   return {
@@ -157,6 +171,7 @@ export function bootApp({
     clock,
     loaded,
     backupIO,
+    updateIO,
     backend,
     entries: () => Object.fromEntries(Object.entries(window.localStorage)),
     rawState: () => (bridge ? bridge.content : window.localStorage.getItem(STORAGE_KEY)),
