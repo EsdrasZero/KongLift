@@ -4,7 +4,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.Executor
 
-const val MAX_BACKUP_BYTES = 2 * 1024 * 1024
+const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
 const val BACKUP_MIME_TYPE = "application/json"
 private val REQUEST_ID_PATTERN = Regex("^[0-9]{1,9}$")
 private val FILE_NAME_PATTERN = Regex("^[A-Za-z0-9._-]{1,64}\\.json$")

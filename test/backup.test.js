@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, webcrypto } from 'node:crypto';
 import { JSDOM } from 'jsdom';
 import { parsePlan } from '../app/src/main/assets/parser.js';
-import { createEmptyState, replacePlan, toggleExercise, finishActiveSession, SCHEMA_VERSION } from '../app/src/main/assets/state.js';
+import { activePlan, createEmptyState, replacePlan, recordSet, toggleExercise, finishActiveSession, SCHEMA_VERSION } from '../app/src/main/assets/state.js';
 import {
   APP_VERSION,
   BACKUP_FORMAT,
@@ -12,7 +12,6 @@ import {
   backupFileName,
   createBackup,
   readBackup,
-  readSafetyCopy,
   hasBackupContent,
   createBrowserBackupIO,
   createBridgeBackupIO,
@@ -28,6 +27,7 @@ import {
   StorageWriteError,
   StorageUnavailableError,
 } from '../app/src/main/assets/storage.js';
+import { readFileSync } from 'node:fs';
 import { createFakeBridge, readBackupV1, readSample } from './helpers.js';
 
 const digest = (bytes) => webcrypto.subtle.digest('SHA-256', bytes);
@@ -37,18 +37,42 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const { DOMParser } = new JSDOM('').window;
 const at = (hour, minute = 0) => new Date(2026, 11, 29, hour, minute).getTime();
 
+const EMPTY_RAW = JSON.stringify({ schemaVersion: 3, historyFile: null, historySessions: 0, plans: [], activePlanId: null, activeSession: null });
+const readCompat = (name) => readFileSync(new URL(`./fixtures/compat/${name}`, import.meta.url), 'utf8');
+const loadedState = (backend) => createStorage({ backend }).load().state;
+
 function fullState() {
   let state = replacePlan(createEmptyState(), parsePlan(readSample(), DOMParser), 'hash-a', at(7));
   state = toggleExercise(state, 0, 1, at(8));
+  state = recordSet(state, 0, 2, { loadGrams: 42500, reps: 10 }, 3, at(8, 10));
+  state = recordSet(state, 0, 2, { loadGrams: null, reps: 12 }, 3, at(8, 12));
   state = finishActiveSession(state, at(9));
-  return toggleExercise(state, 2, 3, at(10));
+  return recordSet(toggleExercise(state, 2, 3, at(10)), 2, 0, { loadGrams: 999990, reps: 999 }, 4, at(10, 5));
 }
 
-function envelopeWith(state, overrides = {}) {
+const splitModel = ({ history, ...state }) => ({ state, history });
+
+function envelopeWith(model, overrides = {}) {
+  const { state, history } = splitModel(model);
   return JSON.stringify({
     app: 'konglift',
     backupFormat: BACKUP_FORMAT,
     appVersion: APP_VERSION,
+    schemaVersion: model.schemaVersion,
+    exportedAt: '2026-12-29T13:00:00.000Z',
+    stateSha256: sha256(JSON.stringify(state)),
+    historySha256: sha256(JSON.stringify(history)),
+    state,
+    history,
+    ...overrides,
+  });
+}
+
+function legacyEnvelopeWith(state, overrides = {}) {
+  return JSON.stringify({
+    app: 'konglift',
+    backupFormat: 1,
+    appVersion: '1.1.0',
     schemaVersion: state.schemaVersion,
     exportedAt: '2026-12-29T13:00:00.000Z',
     stateSha256: sha256(JSON.stringify(state)),
@@ -56,6 +80,8 @@ function envelopeWith(state, overrides = {}) {
     ...overrides,
   });
 }
+
+const EMPTY_V2 = { schemaVersion: 2, plan: null, activeSession: null, history: [], cycleStart: null, cycleStartedAt: null };
 
 async function rejection(text) {
   await assert.rejects(read(text), BackupFormatError);
@@ -70,22 +96,31 @@ test('nome sugerido usa a data local', () => {
   assert.equal(backupFileName(new Date(2026, 0, 5, 23, 59).getTime()), 'konglift-backup-2026-01-05.json');
 });
 
-test('envelope traz app, formato, versões, data da exportação, SHA-256 do estado e o estado', async () => {
-  const state = fullState();
-  const envelope = JSON.parse(await createBackup(state, Date.UTC(2026, 11, 29, 13, 0), digest));
-  assert.deepEqual(Object.keys(envelope), ['app', 'backupFormat', 'appVersion', 'schemaVersion', 'exportedAt', 'stateSha256', 'state']);
+test('formato 2: cabeçalho legível, SHA-256 do estado e do histórico e corpo compacto', async () => {
+  const model = fullState();
+  const text = await createBackup(model, Date.UTC(2026, 11, 29, 13, 0), digest);
+  const envelope = JSON.parse(text);
+  const { state, history } = splitModel(model);
+  assert.deepEqual(Object.keys(envelope), ['app', 'backupFormat', 'appVersion', 'schemaVersion', 'exportedAt', 'stateSha256', 'historySha256', 'state', 'history']);
   assert.equal(envelope.app, 'konglift');
-  assert.equal(envelope.backupFormat, 1);
-  assert.equal(envelope.appVersion, '1.1.0');
+  assert.equal(envelope.backupFormat, 2);
+  assert.equal(envelope.appVersion, APP_VERSION);
   assert.equal(envelope.schemaVersion, SCHEMA_VERSION);
   assert.equal(envelope.exportedAt, '2026-12-29T13:00:00.000Z');
   assert.equal(envelope.stateSha256, sha256(JSON.stringify(state)));
-  assert.deepEqual(envelope.state, state);
+  assert.equal(envelope.historySha256, sha256(JSON.stringify(history)));
+  assert.deepEqual([envelope.state, envelope.history], [state, history]);
+  const lines = text.trimEnd().split('\n');
+  assert.equal(lines.length, 11);
+  assert.equal(lines[2], '  "backupFormat": 2,');
+  assert.equal(lines[8], `  "state": ${JSON.stringify(state)},`);
+  assert.equal(lines[9], `  "history": ${JSON.stringify(history)}`);
 });
 
 test('ida e volta preserva plano, ciclo, histórico e sessão em andamento', async () => {
   const state = fullState();
-  assert.ok(state.plan.cycle && state.cycleStart && state.history.length === 1 && state.activeSession);
+  assert.ok(activePlan(state).cycle && activePlan(state).cycleStart && state.history.length === 1 && state.activeSession);
+  assert.deepEqual(state.history[0].exercises[2].sets.map((set) => set.loadGrams), [42500, null]);
   const restored = await read(await createBackup(state, at(11), digest));
   assert.deepEqual(restored.state, state);
   assert.equal(restored.exportedAt, at(11));
@@ -93,17 +128,20 @@ test('ida e volta preserva plano, ciclo, histórico e sessão em andamento', asy
 
 test('estado inválido não é exportado', async () => {
   await assert.rejects(createBackup({ ...createEmptyState(), history: 'x' }, at(8), digest), /Estado inválido não foi exportado/);
+  await assert.rejects(createBackup(EMPTY_V2, at(8), digest), /Estado inválido não foi exportado/);
 });
 
-test('arquivo adulterado: hash divergente', async () => {
+test('arquivo adulterado: hash divergente no histórico ou no estado', async () => {
   const text = await createBackup(fullState(), at(11), digest);
-  const tampered = text.replace('"done": 1,', '"done": 7,');
-  assert.notEqual(tampered, text);
-  assert.match(await rejection(tampered), /SHA-256 falhou/);
+  for (const [from, to] of [['"done":1,', '"done":7,'], ['"loadGrams":42500', '"loadGrams":52500'], ['"workoutIndex":2', '"workoutIndex":1']]) {
+    const tampered = text.replace(from, to);
+    assert.notEqual(tampered, text, from);
+    assert.match(await rejection(tampered), /SHA-256 falhou/, from);
+  }
 });
 
 test('arquivo truncado: não é JSON', async () => {
-  const text = await createBackup(fullState(), at(11), digest);
+  const text = (await createBackup(fullState(), at(11), digest)).trimEnd();
   for (const cut of [text.length - 1, Math.floor(text.length / 2), 10]) {
     assert.match(await rejection(text.slice(0, cut)), /não é um JSON válido/);
   }
@@ -115,28 +153,63 @@ test('arquivo que não é JSON nem UTF-8', async () => {
 });
 
 test('JSON que não é backup do KongLift', async () => {
-  for (const text of ['[]', 'null', '"texto"', '{}', JSON.stringify({ app: 'outro', state: {} }), JSON.stringify(createEmptyState())]) {
+  for (const text of ['[]', 'null', '"texto"', '{}', JSON.stringify({ app: 'outro', state: {} }), EMPTY_RAW]) {
     assert.match(await rejection(text), /não é um backup do KongLift/, text);
   }
 });
 
 test('acima do limite de tamanho', async () => {
-  assert.match(await rejection(' '.repeat(MAX_BACKUP_BYTES + 1)), /mais de 2 MB/);
+  assert.equal(MAX_BACKUP_BYTES, 10 * 1024 * 1024);
+  assert.match(await rejection(' '.repeat(MAX_BACKUP_BYTES + 1)), /mais de 10 MB/);
 });
 
 test('formato de backup desconhecido', async () => {
   const state = createEmptyState();
-  assert.match(await rejection(envelopeWith(state, { backupFormat: 2 })), /Formato de backup desconhecido \(2\)/);
+  assert.match(await rejection(envelopeWith(state, { backupFormat: 3 })), /Formato de backup desconhecido \(3\)/);
   assert.match(await rejection(envelopeWith(state, { backupFormat: undefined })), /Formato de backup desconhecido \(ausente\)/);
 });
 
 test('schemaVersion mais novo que o do app é rejeitado mesmo com hash correto', async () => {
   const newer = { ...createEmptyState(), schemaVersion: SCHEMA_VERSION + 1 };
-  assert.match(await rejection(envelopeWith(newer)), /esquema de dados 3, mais novo que o deste app \(2\)/);
+  assert.match(await rejection(envelopeWith(newer)), /esquema de dados 4, mais novo que o deste app \(3\)/);
+  assert.match(await rejection(legacyEnvelopeWith(newer)), /esquema de dados 4, mais novo que o deste app \(3\)/);
 });
 
 test('schemaVersion do envelope diferente do estado é inconsistente', async () => {
-  assert.match(await rejection(envelopeWith(createEmptyState(), { schemaVersion: 1 })), /inconsistente/);
+  assert.match(await rejection(envelopeWith(createEmptyState(), { schemaVersion: 2 })), /inconsistente/);
+  assert.match(await rejection(legacyEnvelopeWith(EMPTY_V2, { schemaVersion: 1 })), /inconsistente/);
+});
+
+test('formato 1 não pode trazer o esquema 3 nem o formato 2 um esquema antigo', async () => {
+  assert.match(await rejection(legacyEnvelopeWith(createEmptyState())), /formato 1 não comporta/);
+  const v2 = { ...EMPTY_V2 };
+  assert.match(
+    await rejection(JSON.stringify({ ...JSON.parse(envelopeWith(createEmptyState())), schemaVersion: 2, state: v2, stateSha256: sha256(JSON.stringify(v2)) })),
+    /formato 2 exige/,
+  );
+});
+
+test('backup real exportado pela 1.1.0 (formato 1) é restaurado sem perda', async () => {
+  const raw = readCompat('backup_1.1.0.json');
+  const original = JSON.parse(raw).state;
+  const { state, appVersion, backupFormat } = await read(raw);
+  assert.deepEqual([appVersion, backupFormat, state.schemaVersion], ['1.1.0', 1, SCHEMA_VERSION]);
+  const plan = activePlan(state);
+  assert.deepEqual(
+    [plan.sourceHash, plan.title, plan.subtitle, plan.workouts, plan.cycle, plan.cycleStart, plan.cycleStartedAt, plan.parserVersion, plan.importedAt],
+    [original.plan.hash, original.plan.title, original.plan.subtitle, original.plan.workouts, original.plan.cycle, original.cycleStart, original.cycleStartedAt, original.plan.parserVersion, original.plan.importedAt],
+  );
+  assert.deepEqual(
+    state.history.map(({ planId, exercises, ...rest }) => [planId, exercises, rest]),
+    original.history.map((entry) => [plan.id, null, entry]),
+  );
+  assert.deepEqual(
+    [state.activeSession.workoutIndex, state.activeSession.startedAt, state.activeSession.done, state.activeSession.exercises],
+    [original.activeSession.workoutIndex, original.activeSession.startedAt, original.activeSession.done, []],
+  );
+  const tampered = raw.replace('"done": 7', '"done": 6');
+  assert.notEqual(tampered, raw);
+  assert.match(await rejection(tampered), /SHA-256 falhou/);
 });
 
 test('campos obrigatórios ausentes ou inválidos', async () => {
@@ -144,7 +217,10 @@ test('campos obrigatórios ausentes ou inválidos', async () => {
   for (const [field, value] of [
     ['state', undefined],
     ['state', []],
+    ['history', undefined],
+    ['history', {}],
     ['stateSha256', 'abc'],
+    ['historySha256', undefined],
     ['schemaVersion', 0],
     ['exportedAt', 'ontem'],
     ['appVersion', 1],
@@ -154,15 +230,16 @@ test('campos obrigatórios ausentes ou inválidos', async () => {
 });
 
 test('estado com hash correto mas esquema inválido é rejeitado pela validação normal', async () => {
-  assert.match(await rejection(envelopeWith({ ...createEmptyState(), history: 'x' })), /conteúdo do backup é inválido: histórico/);
+  assert.match(await rejection(envelopeWith({ ...createEmptyState(), plans: 'x' })), /conteúdo do backup é inválido: plano/);
+  assert.match(await rejection(legacyEnvelopeWith({ ...EMPTY_V2, history: 'x' })), /conteúdo do backup é inválido: .*histórico/);
 });
 
 test('fixture de esquema v1 passa pela migração antes da validação', async () => {
   const { state, exportedAt, appVersion } = await read(readBackupV1());
   assert.equal(state.schemaVersion, SCHEMA_VERSION);
-  assert.equal(state.plan.title, 'Plano antigo v1');
-  assert.equal(state.plan.parserVersion, 1);
-  assert.equal(state.plan.cycle, null);
+  assert.equal(activePlan(state).title, 'Plano antigo v1');
+  assert.equal(activePlan(state).parserVersion, 1);
+  assert.equal(activePlan(state).cycle, null);
   assert.deepEqual(state.activeSession.done, [0, 2]);
   assert.deepEqual(state.history.map((entry) => entry.cycleWeek), [null, null]);
   assert.equal(exportedAt, Date.UTC(2026, 10, 5, 12, 30));
@@ -300,7 +377,8 @@ test('substituir tudo guarda cópia do estado atual antes de gravar o novo', () 
   const copy = storage.replaceAll(createEmptyState(), 1000);
   assert.equal(copy, `${SAFETY_COPY_KEY_PREFIX}1000`);
   assert.equal(localStorage.getItem(copy), before);
-  assert.deepEqual(JSON.parse(localStorage.getItem(STORAGE_KEY)), createEmptyState());
+  assert.deepEqual(loadedState(createLocalStorageBackend(localStorage)), createEmptyState());
+  assert.deepEqual(storage.loadLatestSafetyCopy().state, fullState());
 });
 
 test('mantém só as três cópias mais recentes; com relógio voltando, a nova cópia continua sendo a mais recente', () => {
@@ -334,13 +412,19 @@ test('falha de gravação não elimina cópia anterior e descarta só a cópia r
   storage.load();
   storage.save(createEmptyState());
   for (const stamp of [100, 200, 300]) storage.replaceAll(createEmptyState(), stamp);
-  const before = Object.fromEntries(Object.entries(localStorage));
+  const withoutHistories = () => Object.fromEntries(Object.entries(localStorage).filter(([key]) => !key.startsWith('konglift.history.')));
+  const before = withoutHistories();
   backend.failWrites = true;
   assert.throws(() => storage.replaceAll(fullState(), 400), StorageWriteError);
-  assert.deepEqual(Object.fromEntries(Object.entries(localStorage)), before);
+  assert.deepEqual(withoutHistories(), before);
   backend.failWrites = false;
   storage.replaceAll(fullState(), 500);
   assert.deepEqual(safetyKeys(localStorage), [200, 300, 500].map((stamp) => `${SAFETY_COPY_KEY_PREFIX}${stamp}`));
+  assert.deepEqual(
+    Object.keys(localStorage).filter((key) => key.startsWith('konglift.history.')),
+    [`konglift.${JSON.parse(localStorage.getItem(STORAGE_KEY)).historyFile}`],
+    'histórico órfão da tentativa falha foi recolhido',
+  );
 });
 
 test('descarte das excedentes acontece só depois da gravação do novo estado', () => {
@@ -351,15 +435,17 @@ test('descarte das excedentes acontece só depois da gravação do novo estado',
     backend: {
       ...backend,
       saveSafetyCopy: (stamp) => (order.push('copy'), backend.saveSafetyCopy(stamp)),
+      writeHistory: (name, raw) => (order.push('history'), backend.writeHistory(name, raw)),
       write: (raw) => (order.push('write'), backend.write(raw)),
       pruneSafetyCopies: () => (order.push('prune'), backend.pruneSafetyCopies()),
+      collectGarbage: () => (order.push('gc'), backend.collectGarbage()),
     },
   });
   storage.load();
   storage.save(createEmptyState());
   order.length = 0;
-  storage.replaceAll(createEmptyState(), 1);
-  assert.deepEqual(order, ['copy', 'write', 'prune']);
+  storage.replaceAll(fullState(), 1);
+  assert.deepEqual(order, ['copy', 'history', 'write', 'prune', 'gc']);
 });
 
 test('falha no descarte das excedentes não desfaz a substituição', () => {
@@ -376,7 +462,7 @@ test('falha no descarte das excedentes não desfaz a substituição', () => {
   storage.load();
   storage.save(createEmptyState());
   assert.equal(storage.replaceAll(fullState(), 1), `${SAFETY_COPY_KEY_PREFIX}1`);
-  assert.deepEqual(JSON.parse(localStorage.getItem(STORAGE_KEY)), fullState());
+  assert.deepEqual(loadedState(backend), fullState());
 });
 
 test('cópia mais recente: ausente, presente e ignorando chaves estranhas', () => {
@@ -390,7 +476,7 @@ test('cópia mais recente: ausente, presente e ignorando chaves estranhas', () =
 });
 
 test('ponte: leitura da cópia mais recente e envelopes malformados', () => {
-  const bridge = createFakeBridge({ content: JSON.stringify(createEmptyState()) });
+  const bridge = createFakeBridge({ content: EMPTY_RAW });
   const storage = createStorage({ backend: createBridgeBackend(bridge) });
   storage.load();
   assert.equal(storage.latestSafetyCopy(), null);
@@ -398,7 +484,7 @@ test('ponte: leitura da cópia mais recente e envelopes malformados', () => {
   assert.deepEqual(storage.latestSafetyCopy(), {
     name: 'state.pre-restore.5.json',
     timestamp: 5,
-    raw: JSON.stringify(createEmptyState()),
+    raw: EMPTY_RAW,
   });
   for (const response of ['', 'null', '{}', '{"error":"IOException"}', '{"found":true,"name":"a","timestamp":"1","content":""}']) {
     const broken = createStorage({ backend: createBridgeBackend({ loadLatestSafetyCopy: () => response }) });
@@ -407,7 +493,7 @@ test('ponte: leitura da cópia mais recente e envelopes malformados', () => {
 });
 
 test('ponte: falha de gravação descarta só a cópia recém-criada', () => {
-  const bridge = createFakeBridge({ content: JSON.stringify(createEmptyState()) });
+  const bridge = createFakeBridge({ content: EMPTY_RAW });
   const storage = createStorage({ backend: createBridgeBackend(bridge) });
   storage.load();
   storage.replaceAll(fullState(), 1);
@@ -420,10 +506,15 @@ test('ponte: falha de gravação descarta só a cópia recém-criada', () => {
 });
 
 test('cópia de segurança passa pela migração e pela validação de esquema', () => {
+  const localStorage = freshLocalStorage();
+  const storage = createStorage({ backend: createLocalStorageBackend(localStorage) });
   const v1 = JSON.stringify({ schemaVersion: 1, plan: null, activeSession: null, history: [] });
-  assert.deepEqual(readSafetyCopy(v1), createEmptyState());
-  assert.throws(() => readSafetyCopy('{"schemaVersion":'), /não é um JSON válido/);
-  assert.throws(() => readSafetyCopy(JSON.stringify({ ...createEmptyState(), history: 'x' })), /cópia de segurança é inválida: histórico/);
+  localStorage.setItem(`${SAFETY_COPY_KEY_PREFIX}1`, v1);
+  assert.deepEqual(storage.loadLatestSafetyCopy().state, createEmptyState());
+  localStorage.setItem(`${SAFETY_COPY_KEY_PREFIX}2`, '{"schemaVersion":');
+  assert.throws(() => storage.loadLatestSafetyCopy(), /cópia de segurança é inválida: o conteúdo salvo não é JSON válido/);
+  localStorage.setItem(`${SAFETY_COPY_KEY_PREFIX}3`, EMPTY_RAW.replace('"plans":[]', '"plans":"x"'));
+  assert.throws(() => storage.loadLatestSafetyCopy(), /cópia de segurança é inválida: plano/);
 });
 
 test('sem estado atual não há cópia a guardar', () => {
@@ -452,12 +543,12 @@ test('substituir tudo: bloqueado sem carga válida e estado inválido não toca 
 });
 
 test('ponte: cópia de segurança e falhas', () => {
-  const bridge = createFakeBridge({ content: JSON.stringify(createEmptyState()) });
+  const bridge = createFakeBridge({ content: EMPTY_RAW });
   const storage = createStorage({ backend: createBridgeBackend(bridge) });
   storage.load();
   assert.equal(storage.replaceAll(fullState(), 7), 'state.pre-restore.7.json');
-  assert.equal(bridge.safetyCopies.get('state.pre-restore.7.json'), JSON.stringify(createEmptyState()));
-  assert.deepEqual(JSON.parse(bridge.content), fullState());
+  assert.equal(bridge.safetyCopies.get('state.pre-restore.7.json'), EMPTY_RAW);
+  assert.deepEqual(loadedState(createBridgeBackend(bridge)), fullState());
 
   const before = bridge.content;
   bridge.failSaves = true;

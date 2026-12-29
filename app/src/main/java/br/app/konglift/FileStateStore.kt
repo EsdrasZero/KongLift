@@ -11,7 +11,12 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 
 const val MAX_STATE_BYTES = 1024 * 1024
+const val MAX_HISTORY_BYTES = 8 * 1024 * 1024
 const val STATE_FILE_NAME = "state.json"
+const val PRE_V3_FILE_NAME = "state.pre-v3.json"
+private val HISTORY_NAME_PATTERN = Regex("^history\\.[0-9]{1,18}\\.json$")
+private val HISTORY_TEMP_PATTERN = Regex("^history\\.[0-9]{1,18}\\.json\\.tmp$")
+private val HISTORY_REFERENCE_PATTERN = Regex("\"historyFile\":\"(history\\.[0-9]{1,18}\\.json)\"")
 private const val TEMP_SUFFIX = ".tmp"
 private const val BACKUP_PREFIX = "state.backup."
 private const val BACKUP_SUFFIX = ".json"
@@ -45,6 +50,7 @@ fun interface FileMover {
 class FileStateStore(
     private val directory: File,
     private val maxBytes: Int = MAX_STATE_BYTES,
+    private val maxHistoryBytes: Int = MAX_HISTORY_BYTES,
     private val writer: BytesWriter = BytesWriter { output, bytes -> output.write(bytes) },
     private val mover: FileMover = FileMover { source, target ->
         Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -69,15 +75,78 @@ class FileStateStore(
     }
 
     @Synchronized
+    fun loadHistory(name: String): LoadResult {
+        if (!HISTORY_NAME_PATTERN.matches(name)) return LoadResult.Failed("InvalidName")
+        val file = File(directory, name)
+        return try {
+            when {
+                !file.exists() -> LoadResult.Missing
+                file.length() > maxHistoryBytes -> LoadResult.Failed("TooLarge")
+                else -> LoadResult.Found(file.readText(Charsets.UTF_8))
+            }
+        } catch (error: IOException) {
+            LoadResult.Failed(error.javaClass.simpleName)
+        }
+    }
+
+    @Synchronized
+    fun saveHistory(name: String, content: String): Boolean {
+        if (!HISTORY_NAME_PATTERN.matches(name) || content.length > maxHistoryBytes) return false
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        if (bytes.size > maxHistoryBytes) return false
+        val file = File(directory, name)
+        if (file.exists()) return false
+        return writeAtomically(file, bytes)
+    }
+
+    @Synchronized
+    fun collectHistoryGarbage(): Boolean {
+        if (!stateFile.exists()) return false
+        val names = directory.list() ?: return false
+        val referenced = try {
+            val sources = listOf(stateFile) + names.filter { SAFETY_NAME_PATTERN.matches(it) }.map { File(directory, it) }
+            sources.flatMap { source -> HISTORY_REFERENCE_PATTERN.findAll(source.readText(Charsets.UTF_8)).map { it.groupValues[1] } }.toSet()
+        } catch (error: IOException) {
+            return false
+        }
+        val removed = names
+            .filter { (HISTORY_NAME_PATTERN.matches(it) && it !in referenced) || HISTORY_TEMP_PATTERN.matches(it) }
+            .map { File(directory, it).delete() }
+            .all { it }
+        syncDirectory()
+        return removed
+    }
+
+    @Synchronized
+    fun savePreV3Copy(): String? {
+        val copyFile = File(directory, PRE_V3_FILE_NAME)
+        return try {
+            when {
+                copyFile.exists() -> copyFile.name
+                !stateFile.exists() -> ""
+                writeAtomically(copyFile, stateFile.readBytes()) -> copyFile.name
+                else -> null
+            }
+        } catch (error: IOException) {
+            null
+        }
+    }
+
+    @Synchronized
     fun archiveCorrupted(timestamp: String): String? {
         if (!TIMESTAMP_PATTERN.matches(timestamp)) return null
-        val backupFile = File(directory, "$BACKUP_PREFIX$timestamp$BACKUP_SUFFIX")
+        val backupName = "$BACKUP_PREFIX$timestamp"
+        val backupFile = File(directory, "$backupName$BACKUP_SUFFIX")
         return try {
-            if (stateFile.exists()) {
-                if (!writeAtomically(backupFile, stateFile.readBytes())) return null
-                if (!stateFile.delete()) return null
-                syncDirectory()
+            if (stateFile.exists() && !writeAtomically(backupFile, stateFile.readBytes())) return null
+            val histories = if (directory.exists()) directory.list() ?: return null else emptyArray()
+            for (name in histories.filter { HISTORY_NAME_PATTERN.matches(it) }) {
+                val target = File(directory, "$backupName.$name")
+                if (target.exists()) return null
+                mover.move(File(directory, name).toPath(), target.toPath())
             }
+            if (stateFile.exists() && !stateFile.delete()) return null
+            syncDirectory()
             backupFile.name
         } catch (error: IOException) {
             null

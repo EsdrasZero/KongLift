@@ -36,6 +36,9 @@ export function createClock(start = new Date(2026, 11, 29, 8, 0, 0).getTime()) {
   };
 }
 
+const HISTORY_NAME = /^history\.(\d{1,18})\.json$/;
+const HISTORY_REFERENCE = /"historyFile":"(history\.\d{1,18}\.json)"/g;
+
 export function createFakeBridge({ content = null, failSaves = false, failLoad = false } = {}) {
   return {
     content,
@@ -43,6 +46,31 @@ export function createFakeBridge({ content = null, failSaves = false, failLoad =
     failLoad,
     backups: new Map(),
     safetyCopies: new Map(),
+    histories: new Map(),
+    preV3Copy: null,
+    loadHistory(name) {
+      if (this.failLoad || !HISTORY_NAME.test(name)) return JSON.stringify({ error: 'IOException' });
+      const found = this.histories.get(name);
+      return JSON.stringify(found === undefined ? { found: false } : { found: true, content: found });
+    },
+    saveHistory(name, raw) {
+      if (this.failSaves || !HISTORY_NAME.test(name) || this.histories.has(name)) return false;
+      this.histories.set(name, raw);
+      return true;
+    },
+    collectHistoryGarbage() {
+      if (this.content === null) return false;
+      const referenced = new Set([this.content, ...this.safetyCopies.values()].flatMap((raw) => [...raw.matchAll(HISTORY_REFERENCE)].map((m) => m[1])));
+      for (const name of [...this.histories.keys()]) if (!referenced.has(name)) this.histories.delete(name);
+      return true;
+    },
+    savePreV3Copy() {
+      if (this.failSaves) return null;
+      if (this.preV3Copy !== null) return 'state.pre-v3.json';
+      if (this.content === null) return '';
+      this.preV3Copy = this.content;
+      return 'state.pre-v3.json';
+    },
     load() {
       if (this.failLoad) return JSON.stringify({ error: 'IOException' });
       return JSON.stringify(this.content === null ? { found: false } : { found: true, content: this.content });
@@ -55,6 +83,8 @@ export function createFakeBridge({ content = null, failSaves = false, failLoad =
     archiveCorrupted(timestamp) {
       if (this.failSaves) return null;
       const name = `state.backup.${timestamp}.json`;
+      for (const [history, raw] of this.histories) this.backups.set(`state.backup.${timestamp}.${history}`, raw);
+      this.histories.clear();
       if (this.content !== null) this.backups.set(name, this.content);
       this.content = null;
       return name;
@@ -101,15 +131,17 @@ export function createFakeBackupIO(result = (name) => ({ status: 'downloaded', n
 
 export function bootApp({
   raw = null,
+  entries = null,
   clock = createClock(),
   wrapStorage = (storage) => storage,
   bridge = null,
   backupIO = createFakeBackupIO(),
 } = {}) {
   const window = createWindow();
+  if (entries !== null) Object.entries(entries).forEach(([key, value]) => window.localStorage.setItem(key, value));
   if (raw !== null && !bridge) window.localStorage.setItem(STORAGE_KEY, raw);
   const backend = bridge ? createBridgeBackend(bridge) : createLocalStorageBackend(window.localStorage);
-  const storage = wrapStorage(createStorage({ backend }));
+  const storage = wrapStorage(createStorage({ backend, now: () => clock.now() }));
   const app = createApp({
     window,
     storage,
@@ -125,9 +157,18 @@ export function bootApp({
     clock,
     loaded,
     backupIO,
+    backend,
+    entries: () => Object.fromEntries(Object.entries(window.localStorage)),
     rawState: () => (bridge ? bridge.content : window.localStorage.getItem(STORAGE_KEY)),
+    persisted: () => {
+      const loaded = createStorage({ backend }).load();
+      if (loaded.status !== 'ok') throw new Error(`estado persistido ilegível: ${loaded.reason ?? loaded.status}`);
+      return loaded.state;
+    },
   };
 }
+
+export const planOf = (state) => state.plans.find((plan) => plan.id === state.activePlanId) ?? null;
 
 export function selectFile(window, content, name = 'plano.html') {
   const file = new window.File([content], name, { type: 'text/html' });

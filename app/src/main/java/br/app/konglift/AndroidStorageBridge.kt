@@ -10,6 +10,20 @@ class AndroidStorageBridge(private val store: FileStateStore) {
     fun save(content: String?): Boolean = content != null && store.save(content)
 
     @JavascriptInterface
+    fun loadHistory(name: String?): String =
+        StorageEnvelope.encode(name?.let(store::loadHistory) ?: LoadResult.Failed("InvalidName"))
+
+    @JavascriptInterface
+    fun saveHistory(name: String?, content: String?): Boolean =
+        name != null && content != null && store.saveHistory(name, content)
+
+    @JavascriptInterface
+    fun collectHistoryGarbage(): Boolean = store.collectHistoryGarbage()
+
+    @JavascriptInterface
+    fun savePreV3Copy(): String? = store.savePreV3Copy()
+
+    @JavascriptInterface
     fun archiveCorrupted(timestamp: String?): String? = timestamp?.let(store::archiveCorrupted)
 
     @JavascriptInterface

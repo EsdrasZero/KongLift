@@ -1,3 +1,5 @@
+import { activePlan } from './plans.js';
+
 const DAY_MS = 86_400_000;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -34,14 +36,17 @@ export function phaseFor(cycle, week) {
   return cycle.phases.find((phase) => week >= phase.from && week <= phase.to) ?? null;
 }
 
-export function cycleWeekAt(state, timestamp) {
-  if (!state.plan?.cycle || !state.cycleStart) return null;
-  return Math.max(1, weekNumber(state.cycleStart, calendarDate(timestamp)));
+export function cycleWeekOf(plan, timestamp) {
+  if (!plan?.cycle || !plan.cycleStart) return null;
+  return Math.max(1, weekNumber(plan.cycleStart, calendarDate(timestamp)));
 }
 
+export const cycleWeekAt = (state, timestamp) => cycleWeekOf(activePlan(state), timestamp);
+
 function entriesInCycleWeek(state, week) {
+  const plan = activePlan(state);
   return state.history.filter(
-    (entry) => entry.planHash === state.plan.hash && entry.cycleWeek === week && entry.finishedAt >= state.cycleStartedAt,
+    (entry) => entry.planId === plan.id && entry.cycleWeek === week && entry.finishedAt >= plan.cycleStartedAt,
   );
 }
 
@@ -55,9 +60,10 @@ export function bestCompletionInCycleWeek(state, workoutIndex, week) {
 }
 
 export function cycleStatus(state, now) {
-  const cycle = state.plan?.cycle;
+  const plan = activePlan(state);
+  const cycle = plan?.cycle;
   if (!cycle) return null;
-  if (!state.cycleStart) return { kind: 'pending', weeks: cycle.weeks, phase: phaseFor(cycle, 1), help: cycle.help };
+  if (!plan.cycleStart) return { kind: 'pending', weeks: cycle.weeks, phase: phaseFor(cycle, 1), help: cycle.help };
   const week = cycleWeekAt(state, now);
   if (week > cycle.weeks) return { kind: 'finished', weeks: cycle.weeks, week, help: cycle.help };
   const trained = new Set(entriesInCycleWeek(state, week).map((entry) => entry.workoutIndex));
@@ -68,6 +74,6 @@ export function cycleStatus(state, now) {
     phase: phaseFor(cycle, week),
     help: cycle.help,
     trainedThisWeek: trained.size,
-    workoutsInPlan: state.plan.workouts.length,
+    workoutsInPlan: plan.workouts.length,
   };
 }

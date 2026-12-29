@@ -27,14 +27,27 @@ test('ponte de backup: nome, métodos e callback do Kotlin conferem com o backup
 
 test('limites e tipo do backup são os mesmos no JS e no Kotlin', () => {
   const native = kotlin('BackupExport.kt');
-  assert.match(native, /const val MAX_BACKUP_BYTES = 2 \* 1024 \* 1024/);
-  assert.match(asset('backup.js'), /export const MAX_BACKUP_BYTES = 2 \* 1024 \* 1024;/);
+  assert.match(native, /const val MAX_BACKUP_BYTES = 10 \* 1024 \* 1024/);
+  assert.match(asset('backup.js'), /export const MAX_BACKUP_BYTES = 10 \* 1024 \* 1024;/);
+  const store = kotlin('FileStateStore.kt');
+  assert.match(store, /const val MAX_STATE_BYTES = 1024 \* 1024\n/);
+  assert.match(asset('storage.js'), /export const MAX_STATE_BYTES = 1024 \* 1024;/);
+  assert.match(store, /const val MAX_HISTORY_BYTES = 8 \* 1024 \* 1024\n/);
+  assert.match(asset('storage.js'), /export const MAX_HISTORY_BYTES = 8 \* 1024 \* 1024;/);
   assert.match(native, /const val BACKUP_MIME_TYPE = "application\/json"/);
   assert.match(asset('backup.js'), /export const BACKUP_MIME_TYPE = 'application\/json';/);
   for (const reason of ['interrupted']) {
     assert.match(native, new RegExp(`= "${reason}"`));
     assert.match(asset('app.js'), new RegExp(`'${reason}'`));
   }
+});
+
+test('nomes e referência de arquivo de histórico são os mesmos no JS e no Kotlin', () => {
+  const store = kotlin('FileStateStore.kt');
+  assert.ok(store.includes('Regex("^history\\\\.[0-9]{1,18}\\\\.json$")'));
+  assert.match(asset('storage.js'), /HISTORY_NAME_PATTERN = \/\^history\\\.\(\\d\{1,18\}\)\\\.json\$\//);
+  assert.ok(store.includes('Regex("\\"historyFile\\":\\"(history\\\\.[0-9]{1,18}\\\\.json)\\"")'));
+  assert.match(asset('storage.js'), /HISTORY_REFERENCE_PATTERN = \/"historyFile":"\(history\\\.\\d\{1,18\}\\\.json\)"\/g/);
 });
 
 test('exportação nativa abre o documento em modo "wt"', () => {

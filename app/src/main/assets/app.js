@@ -10,6 +10,7 @@ import {
   discardActiveSession,
   finishActiveSession,
   latestCompletionToday,
+  activePlan,
 } from './state.js';
 import {
   MAX_BACKUP_BYTES,
@@ -18,7 +19,6 @@ import {
   createBackup,
   hasBackupContent,
   readBackup,
-  readSafetyCopy,
   selectBackupIO,
   summarizeState,
 } from './backup.js';
@@ -56,9 +56,9 @@ const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const toHex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
 function describeError(error) {
-  if (error instanceof PlanFormatError || error?.name === 'BackupFormatError') return error.message;
+  if (error instanceof PlanFormatError) return error.message;
+  if (['BackupFormatError', 'SafetyCopyError', 'StorageLimitError', 'StorageWriteError'].includes(error?.name)) return error.message;
   if (error?.name === 'QuotaExceededError') return 'Sem espaço para salvar os dados no aparelho.';
-  if (error?.name === 'StorageWriteError') return error.message;
   return 'Não foi possível salvar os dados.';
 }
 
@@ -188,8 +188,9 @@ export function createApp({
 
   function buildScreen(route) {
     if (route.name === 'backup') return backupScreen();
-    if (!state.plan) return homeScreen();
-    if (route.name === 'workout' && route.workoutIndex < state.plan.workouts.length) {
+    const plan = activePlan(state);
+    if (!plan) return homeScreen();
+    if (route.name === 'workout' && route.workoutIndex < plan.workouts.length) {
       return workoutScreen(route.workoutIndex);
     }
     if (route.name === 'history') return historyScreen();
@@ -224,7 +225,8 @@ export function createApp({
   }
 
   function homeScreen() {
-    if (!state.plan) {
+    const plan = activePlan(state);
+    if (!plan) {
       return screen(
         topBar(brandTitle()),
         content(
@@ -240,7 +242,6 @@ export function createApp({
         ),
       );
     }
-    const { plan } = state;
     return screen(
       topBar(brandTitle(), { action: importButton('Importar', 'btn btn-on-dark') }),
       content(
@@ -405,7 +406,7 @@ export function createApp({
   }
 
   function workoutScreen(index) {
-    const workout = state.plan.workouts[index];
+    const workout = activePlan(state).workouts[index];
     const total = workout.exercises.length;
     const conflictNote = el('p', { className: 'note' });
     const progressText = el('p', { className: 'progress-text', 'aria-live': 'polite' });
@@ -457,7 +458,7 @@ export function createApp({
       conflictNote.hidden = !session || Boolean(ownSession);
       conflictNote.textContent = conflictNote.hidden
         ? ''
-        : `“${state.plan.workouts[session.workoutIndex].name}” está em andamento. Marcar um exercício aqui vai pedir para descartá-lo.`;
+        : `“${activePlan(state).workouts[session.workoutIndex].name}” está em andamento. Marcar um exercício aqui vai pedir para descartá-lo.`;
     }
 
     refresh();
@@ -487,7 +488,7 @@ export function createApp({
     const session = state.activeSession;
     let baseState = state;
     if (session && session.workoutIndex !== workoutIndex) {
-      const otherWorkout = state.plan.workouts[session.workoutIndex];
+      const otherWorkout = activePlan(state).workouts[session.workoutIndex];
       const confirmed = await confirmDialog({
         title: 'Outro treino em andamento',
         message: `“${otherWorkout.name}” está em andamento (${session.done.length}/${otherWorkout.exercises.length}). Descartar esse progresso e começar este treino?`,
@@ -508,7 +509,7 @@ export function createApp({
   async function onFinish(workoutIndex) {
     const session = state.activeSession;
     if (!session || session.workoutIndex !== workoutIndex || session.done.length === 0) return;
-    const total = state.plan.workouts[workoutIndex].exercises.length;
+    const total = activePlan(state).workouts[workoutIndex].exercises.length;
     const missing = total - session.done.length;
     if (missing > 0) {
       const confirmed = await confirmDialog({
@@ -753,9 +754,9 @@ export function createApp({
       let copy;
       let incoming;
       try {
-        copy = storage.latestSafetyCopy();
+        copy = storage.loadLatestSafetyCopy();
         if (!copy) throw new BackupFormatError('Não há cópia de segurança neste aparelho.');
-        incoming = readSafetyCopy(copy.raw);
+        incoming = copy.state;
       } catch (error) {
         fail(error);
         return;
@@ -786,7 +787,7 @@ export function createApp({
       let backup;
       try {
         if (file.size > MAX_BACKUP_BYTES) {
-          throw new BackupFormatError('O arquivo tem mais de 2 MB e não pode ser um backup do KongLift.');
+          throw new BackupFormatError('O arquivo tem mais de 10 MB e não pode ser um backup do KongLift.');
         }
         backup = await readBackup(await file.arrayBuffer(), digest);
       } catch (error) {
@@ -822,7 +823,7 @@ export function createApp({
     const sessionWarning = state.activeSession ? ' O treino em andamento será descartado.' : '';
     return confirmDialog({
       title: 'Substituir plano?',
-      message: `O plano atual (“${state.plan.title}”) será substituído por “${newPlan.title}”, com ${plural(newPlan.workouts.length, 'treino', 'treinos')} e ${plural(exerciseCount, 'exercício', 'exercícios')}. O histórico será mantido.${sessionWarning}`,
+      message: `O plano atual (“${activePlan(state).title}”) será substituído por “${newPlan.title}”, com ${plural(newPlan.workouts.length, 'treino', 'treinos')} e ${plural(exerciseCount, 'exercício', 'exercícios')}. O histórico será mantido.${sessionWarning}`,
       confirmLabel: 'Substituir plano',
       destructive: true,
     });
@@ -835,8 +836,9 @@ export function createApp({
       if (file.size > MAX_FILE_BYTES) throw new PlanFormatError('Arquivo maior que 2 MB.');
       const bytes = await file.arrayBuffer();
       const hash = toHex(await digest(bytes));
-      const samePlan = state.plan?.hash === hash;
-      if (samePlan && state.plan.parserVersion >= PARSER_VERSION) {
+      const current = activePlan(state);
+      const samePlan = current?.sourceHash === hash;
+      if (samePlan && current.parserVersion >= PARSER_VERSION) {
         showNotice('Este plano já está carregado. Nada foi alterado.');
         return;
       }
@@ -847,7 +849,7 @@ export function createApp({
         showNotice('Plano atualizado para a versão atual do app. Treino em andamento e histórico foram mantidos.');
         return;
       }
-      if (state.plan && !(await confirmPlanReplacement(plan))) return;
+      if (current && !(await confirmPlanReplacement(plan))) return;
       commit(replacePlan(state, plan, hash, now()));
     } catch (error) {
       showNotice(`Não foi possível importar o arquivo. ${describeError(error)} Nenhum dado foi alterado.`, 'error');

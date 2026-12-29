@@ -17,9 +17,10 @@ import {
   noticeText,
   cardFor,
   checkboxes,
+  planOf,
 } from './helpers.js';
 
-const persisted = (env) => JSON.parse(env.rawState());
+const persisted = (env) => env.persisted();
 const exportButton = (document) => document.querySelector('[data-action="export-backup"]');
 const safetyKeys = (window) => Object.keys(window.localStorage).filter((key) => key.startsWith(SAFETY_COPY_KEY_PREFIX));
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
@@ -76,12 +77,13 @@ test('ida e volta completa: exportar, restaurar em app vazio e reabrir a partir 
   const source = await bootWithHistory({ clock });
   const original = persisted(source);
   const rawBeforeExport = source.rawState();
-  assert.ok(original.plan.cycle && original.cycleStart && original.history.length === 1 && original.activeSession);
+  assert.ok(planOf(original).cycle && planOf(original).cycleStart && original.history.length === 1 && original.activeSession);
 
   const exported = await exportFrom(source);
   assert.equal(exported.name, 'konglift-backup-2026-12-29.json');
   assert.match(noticeText(source.document), /Download do backup iniciado: konglift-backup-2026-12-29\.json\./);
-  assert.deepEqual(JSON.parse(exported.content).state, original);
+  const envelope = JSON.parse(exported.content);
+  assert.deepEqual({ ...envelope.state, history: envelope.history }, original);
   assert.equal(source.rawState(), rawBeforeExport);
   source.window.close();
 
@@ -98,10 +100,10 @@ test('ida e volta completa: exportar, restaurar em app vazio e reabrir a partir 
   assert.deepEqual(persisted(target), original);
   assert.deepEqual(safetyKeys(target.window), []);
   assert.match(target.document.querySelector('[data-section="current"]').textContent, /Histórico1 sessão/);
-  const raw = target.rawState();
+  const entries = target.entries();
   target.window.close();
 
-  const reopened = bootApp({ raw, clock });
+  const reopened = bootApp({ entries, clock });
   assert.equal(reopened.loaded.status, 'ok');
   assert.deepEqual(reopened.loaded.state, original);
   assert.equal(reopened.window.location.hash, '#/treino/2');
@@ -149,14 +151,14 @@ test('restauração rejeitada: adulterado, truncado, versão mais nova, HTML e J
 
   const env = await bootWithHistory();
   openBackup(env);
-  const tampered = content.replace(/"workoutName": "([^"]+)"/, '"workoutName": "$1 editado"');
+  const tampered = content.replace(/"workoutName":"([^"]+)"/, '"workoutName":"$1 editado"');
   assert.notEqual(tampered, content);
   assert.match(await restoreRejected(env, tampered), /SHA-256 falhou.*Nenhum dado foi alterado\./);
   assert.match(await restoreRejected(env, content.slice(0, -20)), /não é um JSON válido/);
 
-  const newerState = { ...JSON.parse(content).state, schemaVersion: 3 };
-  const newer = JSON.stringify({ ...JSON.parse(content), schemaVersion: 3, stateSha256: sha256(JSON.stringify(newerState)), state: newerState });
-  assert.match(await restoreRejected(env, newer), /esquema de dados 3, mais novo que o deste app \(2\)\. Atualize o KongLift/);
+  const newerState = { ...JSON.parse(content).state, schemaVersion: 4 };
+  const newer = JSON.stringify({ ...JSON.parse(content), schemaVersion: 4, stateSha256: sha256(JSON.stringify(newerState)), state: newerState });
+  assert.match(await restoreRejected(env, newer), /esquema de dados 4, mais novo que o deste app \(3\)\. Atualize o KongLift/);
   assert.match(await restoreRejected(env, JSON.stringify({ ...JSON.parse(content), backupFormat: 9 })), /Formato de backup desconhecido \(9\)/);
   assert.match(await restoreRejected(env, readSample(), 'treino_readaptacao.html'), /não é um JSON válido/);
   assert.match(await restoreRejected(env, '{"nome":"outra coisa"}', 'outro.json'), /não é um backup do KongLift/);
@@ -166,7 +168,7 @@ test('restauração rejeitada: adulterado, truncado, versão mais nova, HTML e J
 test('arquivo acima do limite é recusado sem ser lido', async () => {
   const env = bootApp();
   openBackup(env);
-  const big = new env.window.File([new Uint8Array(2 * 1024 * 1024 + 1)], 'grande.json', { type: 'application/json' });
+  const big = new env.window.File([new Uint8Array(10 * 1024 * 1024 + 1)], 'grande.json', { type: 'application/json' });
   let read = false;
   big.arrayBuffer = async () => {
     read = true;
@@ -176,7 +178,7 @@ test('arquivo acima do limite é recusado sem ser lido', async () => {
   Object.defineProperty(input, 'files', { value: [big], configurable: true });
   input.dispatchEvent(new env.window.Event('change'));
   await waitFor(() => !env.document.getElementById('notice').hidden);
-  assert.match(noticeText(env.document), /mais de 2 MB/);
+  assert.match(noticeText(env.document), /mais de 10 MB/);
   assert.equal(read, false);
   env.window.close();
 });
@@ -192,10 +194,10 @@ test('fixture de esquema v1 é migrada, substitui o estado atual e guarda cópia
   await answerDialog(env.document, 'confirm');
   await waitFor(() => /Backup restaurado/.test(noticeText(env.document)));
   const state = persisted(env);
-  assert.equal(state.schemaVersion, 2);
-  assert.equal(state.plan.title, 'Plano antigo v1');
-  assert.equal(state.plan.cycle, null);
-  assert.equal(state.cycleStart, null);
+  assert.equal(state.schemaVersion, 3);
+  assert.equal(planOf(state).title, 'Plano antigo v1');
+  assert.equal(planOf(state).cycle, null);
+  assert.equal(planOf(state).cycleStart, null);
   assert.deepEqual(state.history.map((entry) => entry.cycleWeek), [null, null]);
   assert.deepEqual(safetyKeys(env.window), [`${SAFETY_COPY_KEY_PREFIX}${clock.now()}`]);
   assert.equal(env.window.localStorage.getItem(`${SAFETY_COPY_KEY_PREFIX}${clock.now()}`), rawBefore);
@@ -246,7 +248,7 @@ test('ponte Android: cópia de segurança vai para arquivo separado antes de sub
   await answerDialog(env.document, 'confirm');
   await waitFor(() => /Backup restaurado/.test(noticeText(env.document)));
   assert.deepEqual([...bridge.safetyCopies], [[`state.pre-restore.${clock.now()}.json`, before]]);
-  assert.equal(JSON.parse(bridge.content).plan.title, 'Plano antigo v1');
+  assert.equal(JSON.parse(bridge.content).plans[0].title, 'Plano antigo v1');
   assert.equal(env.window.localStorage.length, 0);
   env.window.close();
 });
@@ -299,7 +301,7 @@ test('conteúdo hostil do backup aparece como texto na confirmação e na tela',
   const envelope = JSON.parse((await exportFrom(exporter)).content);
   exporter.window.close();
   const hostileTitle = '<img src=x onerror="window.__pwned=\'titulo\'"><b>Plano</b>';
-  envelope.state.plan.title = hostileTitle;
+  envelope.state.plans[0].title = hostileTitle;
   envelope.stateSha256 = sha256(JSON.stringify(envelope.state));
 
   const env = bootApp();
@@ -341,12 +343,13 @@ async function undoAndConfirm(env) {
 test('desfazer: só aparece com cópia, volta ao estado anterior e é reversível', async () => {
   const clock = createClock();
   const env = await bootWithHistory({ clock });
-  const original = env.rawState();
+  const original = persisted(env);
   openBackup(env);
   assert.equal(undoButton(env.document), null);
 
   await restoreV1(env);
   const restored = env.rawState();
+  const restoredModel = persisted(env);
   assert.ok(undoButton(env.document));
   assert.match(env.document.querySelector('[data-section="undo"]').textContent, /cópia de segurança de 29\/12\/2026 às 08:00/);
 
@@ -354,14 +357,14 @@ test('desfazer: só aparece com cópia, volta ao estado anterior e é reversíve
   const first = await undoAndConfirm(env);
   assert.match(first.comparison, /^HojePlanoPlano antigo v1Histórico2 sessõesCópiaPlano.+Histórico1 sessãoGuardada em29\/12\/2026 às 08:00$/);
   assert.match(first.message, /esta ação pode ser desfeita/);
-  assert.equal(env.rawState(), original);
+  assert.deepEqual(persisted(env), original);
   assert.match(noticeText(env.document), /Restauração desfeita: plano “.+”, 1 sessão no histórico\./);
   assert.equal(env.window.localStorage.getItem(`${SAFETY_COPY_KEY_PREFIX}${clock.now()}`), restored);
 
   clock.advanceMinutes(5);
   const second = await undoAndConfirm(env);
   assert.match(second.comparison, /CópiaPlanoPlano antigo v1Histórico2 sessõesGuardada em29\/12\/2026 às 08:05$/);
-  assert.deepEqual(persisted(env), JSON.parse(restored));
+  assert.deepEqual(persisted(env), restoredModel);
   assert.equal(safetyKeys(env.window).length, 3);
   env.window.close();
 });
@@ -390,7 +393,7 @@ test('desfazer: cópia inválida é recusada sem alterar nada', async () => {
   env.window.localStorage.setItem(key, JSON.stringify({ schemaVersion: 2, plan: null, activeSession: null, history: 'x' }));
   undoButton(env.document).click();
   await waitFor(() => env.document.getElementById('notice').getAttribute('role') === 'alert');
-  assert.match(noticeText(env.document), /Não foi possível desfazer a restauração\. A cópia de segurança é inválida: histórico.*Nenhum dado foi alterado\./);
+  assert.match(noticeText(env.document), /Não foi possível desfazer a restauração\. A cópia de segurança é inválida: .*histórico.*Nenhum dado foi alterado\./);
   assert.equal(env.document.querySelector('.overlay'), null);
   assert.equal(env.rawState(), raw);
   assert.deepEqual(safetyKeys(env.window), [key]);
@@ -414,9 +417,9 @@ test('desfazer: cópia gravada em esquema v1 passa pela migração', async () =>
   assert.equal(env.window.localStorage.getItem(safetyKeys(env.window)[0]), v1Raw);
   await undoAndConfirm(env);
   const state = persisted(env);
-  assert.equal(state.schemaVersion, 2);
-  assert.equal(state.plan.title, 'Plano antigo v1');
-  assert.equal(state.plan.cycle, null);
+  assert.equal(state.schemaVersion, 3);
+  assert.equal(planOf(state).title, 'Plano antigo v1');
+  assert.equal(planOf(state).cycle, null);
   env.window.close();
 });
 
@@ -424,7 +427,7 @@ test('desfazer pela ponte Android: falha de gravação não altera estado nem c�
   const bridge = createFakeBridge();
   const clock = createClock();
   const env = await bootWithHistory({ bridge, clock });
-  const original = bridge.content;
+  const original = persisted(env);
   openBackup(env);
   await restoreV1(env);
   const restored = bridge.content;
@@ -441,7 +444,7 @@ test('desfazer pela ponte Android: falha de gravação não altera estado nem c�
 
   bridge.save = save;
   await undoAndConfirm(env);
-  assert.equal(bridge.content, original);
+  assert.deepEqual(persisted(env), original);
   assert.equal(bridge.safetyCopies.size, 2);
   env.window.close();
 });

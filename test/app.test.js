@@ -16,12 +16,13 @@ import {
   checkboxes,
   importAndWait,
   createFakeBridge,
+  planOf,
 } from './helpers.js';
 
 const finishButton = (document) => document.querySelector('[data-action="finish"]');
 const markPositions = (document, positions) => positions.forEach((position) => checkboxes(document)[position].click());
 const checkedStates = (document) => checkboxes(document).map((checkbox) => checkbox.checked);
-const persisted = (env) => JSON.parse(env.rawState());
+const persisted = (env) => env.persisted();
 
 async function bootWithSample(options) {
   const env = bootApp(options);
@@ -50,10 +51,11 @@ test('fluxo completo: importar, marcar, recriar a partir do storage, finalizar p
 
   markPositions(first.document, [0, 2, 4]);
   assert.deepEqual(persisted(first).activeSession, {
-    planHash: persisted(first).plan.hash,
+    planId: persisted(first).activePlanId,
     workoutIndex: 1,
     startedAt: clock.now(),
     done: [0, 2, 4],
+    exercises: [],
   });
   const rawAfterMarks = first.rawState();
   first.window.close();
@@ -82,18 +84,20 @@ test('fluxo completo: importar, marcar, recriar a partir do storage, finalizar p
 
   const finalState = persisted(second);
   assert.equal(finalState.activeSession, null);
-  assert.deepEqual(finalState.history, [
-    {
-      planHash: finalState.plan.hash,
-      workoutIndex: 1,
-      workoutName: 'Dia 2 — Inferiores A',
-      done: 3,
-      total: 7,
-      startedAt: clock.now() - 40 * 60000,
-      finishedAt: clock.now(),
-      cycleWeek: 1,
-    },
-  ]);
+  const { exercises, ...entry } = finalState.history[0];
+  assert.equal(finalState.history.length, 1);
+  assert.deepEqual(entry, {
+    planId: finalState.activePlanId,
+    planHash: planOf(finalState).sourceHash,
+    workoutIndex: 1,
+    workoutName: 'Dia 2 — Inferiores A',
+    done: 3,
+    total: 7,
+    startedAt: clock.now() - 40 * 60000,
+    finishedAt: clock.now(),
+    cycleWeek: 1,
+  });
+  assert.deepEqual(exercises.map((exercise) => [exercise.done, exercise.sets.length]), [0, 1, 2, 3, 4, 5, 6].map((position) => [[0, 2, 4].includes(position), 0]));
 
   [...second.document.querySelectorAll('.finished ~ .btn')].at(-1).click();
   await waitFor(() => second.window.location.hash === '#/');
@@ -249,8 +253,8 @@ test('reimportar conteúdo diferente pede confirmação, substitui o plano, pres
   assert.match(message, /4 treinos e 28 exercícios/);
   await waitFor(() => /carregado/.test(noticeText(env.document)));
   const state = persisted(env);
-  assert.equal(state.plan.workouts[0].exercises.length, 6);
-  assert.notEqual(state.plan.hash, JSON.parse(rawBefore).plan.hash);
+  assert.equal(planOf(state).workouts[0].exercises.length, 6);
+  assert.notEqual(planOf(state).sourceHash, JSON.parse(rawBefore).plans[0].sourceHash);
   assert.equal(state.activeSession, null);
   assert.equal(state.history.length, 1);
   assert.equal(state.history[0].workoutName, 'Dia 1 — Superiores A');
@@ -330,7 +334,7 @@ test('recomeçar após erro guarda cópia do dado bruto antes de liberar o app',
   assert.equal(env.window.localStorage.getItem(`${BACKUP_KEY_PREFIX}${clock.now()}`), raw);
   assert.equal(env.window.localStorage.getItem(STORAGE_KEY), null);
   await importAndWait(env.window, readSample());
-  assert.equal(persisted(env).plan.workouts.length, 4);
+  assert.equal(planOf(persisted(env)).workouts.length, 4);
   env.window.close();
 });
 
@@ -354,7 +358,7 @@ test('plano sem ciclo: "Concluído hoje" desaparece no dia seguinte', async () =
   const clock = createClock(new Date(2026, 11, 29, 22, 0).getTime());
   const env = bootApp({ clock });
   await importAndWait(env.window, readSampleWithoutCycle());
-  assert.equal(persisted(env).plan.cycle, null);
+  assert.equal(planOf(persisted(env)).cycle, null);
   assert.equal(env.document.querySelector('.cycle-card'), null);
   cardFor(env.document, 0).click();
   markPositions(env.document, [0]);
@@ -499,7 +503,7 @@ test('ciclo: pendente até o primeiro treino, depois semana 1 de 6 com esforço 
   assert.match(text, /Treinos nesta semana: 1 de 4/);
   assert.match(text, /O que é RIR\?/);
   assert.ok(env.document.querySelector('[data-action="cycle-prev"]').disabled);
-  assert.equal(persisted(env).cycleStart, '2026-12-29');
+  assert.equal(planOf(persisted(env)).cycleStart, '2026-12-29');
 
   clickAction(env.document, 'history');
   assert.match(env.document.querySelector('.history-item .meta').textContent, /· Semana 1$/);
@@ -533,7 +537,7 @@ test('ciclo: ajuste manual com confirmação até a semana 6, conclusão e novo 
   clickAction(env.document, 'cycle-restart');
   assert.match(await answerDialog(env.document, 'confirm'), /histórico é preservado/);
   await waitFor(() => cycleCardText(env.document).includes('começa no seu primeiro treino'));
-  assert.equal(persisted(env).cycleStart, null);
+  assert.equal(planOf(persisted(env)).cycleStart, null);
   assert.equal(persisted(env).history.length, 1);
   env.window.close();
 });
@@ -544,9 +548,9 @@ test('reimportar o mesmo arquivo gerado por parser anterior atualiza o plano e p
   fresh.window.close();
   const legacy = {
     schemaVersion: 1,
-    plan: { hash: current.plan.hash, importedAt: 1, title: current.plan.title, subtitle: current.plan.subtitle, workouts: current.plan.workouts },
-    activeSession: { planHash: current.plan.hash, workoutIndex: 2, startedAt: 5, done: [1, 3] },
-    history: [{ planHash: current.plan.hash, workoutIndex: 0, workoutName: 'Dia 1 — Superiores A', done: 7, total: 7, startedAt: 2, finishedAt: 3 }],
+    plan: { hash: planOf(current).sourceHash, importedAt: 1, title: planOf(current).title, subtitle: planOf(current).subtitle, workouts: planOf(current).workouts },
+    activeSession: { planHash: planOf(current).sourceHash, workoutIndex: 2, startedAt: 5, done: [1, 3] },
+    history: [{ planHash: planOf(current).sourceHash, workoutIndex: 0, workoutName: 'Dia 1 — Superiores A', done: 7, total: 7, startedAt: 2, finishedAt: 3 }],
   };
   const env = bootApp({ raw: JSON.stringify(legacy) });
   await goBackTo(env, '#/');
@@ -555,12 +559,14 @@ test('reimportar o mesmo arquivo gerado por parser anterior atualiza o plano e p
   await importAndWait(env.window, readSample());
   assert.match(noticeText(env.document), /Plano atualizado/);
   const state = persisted(env);
-  assert.equal(state.schemaVersion, 2);
-  assert.equal(state.plan.parserVersion, 2);
-  assert.equal(state.plan.cycle.weeks, 6);
-  assert.deepEqual(state.activeSession, legacy.activeSession);
-  assert.deepEqual(state.history, [{ ...legacy.history[0], cycleWeek: null }]);
-  assert.equal(state.cycleStart, null);
+  assert.equal(state.schemaVersion, 3);
+  assert.equal(planOf(state).parserVersion, 2);
+  assert.equal(planOf(state).cycle.weeks, 6);
+  const { planHash, ...legacySession } = legacy.activeSession;
+  assert.equal(planHash, planOf(state).sourceHash);
+  assert.deepEqual(state.activeSession, { ...legacySession, planId: state.activePlanId, exercises: [] });
+  assert.deepEqual(state.history, [{ ...legacy.history[0], cycleWeek: null, planId: state.activePlanId, exercises: null }]);
+  assert.equal(planOf(state).cycleStart, null);
   assert.match(cycleCardText(env.document), /começa no seu primeiro treino/);
 
   const rawBefore = env.rawState();

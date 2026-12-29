@@ -13,6 +13,7 @@ import {
   restartCycle,
   shiftCycleWeek,
   toggleExercise,
+  activePlan,
 } from '../app/src/main/assets/state.js';
 import { readSample } from './helpers.js';
 
@@ -24,6 +25,8 @@ const weekAt = (start, timestamp) => weekNumber(start, calendarDate(timestamp));
 function finishWorkout(state, workoutIndex, timestamp) {
   return finishActiveSession(toggleExercise(state, workoutIndex, 0, timestamp - 60000), timestamp);
 }
+
+const withPlan = (state, patch) => ({ ...state, plans: state.plans.map((plan) => (plan.id === state.activePlanId ? { ...plan, ...patch } : plan)) });
 
 const loaded = (plan = samplePlan) => replacePlan(createEmptyState(), plan, 'hash-a', local(2026, 12, 1));
 
@@ -75,10 +78,10 @@ test('antes da primeira sessão o ciclo fica pendente', () => {
 
 test('primeira sessão finalizada inicia o ciclo na data local e grava a semana', () => {
   let state = finishWorkout(loaded(), 0, local(2026, 12, 29, 23, 50));
-  assert.equal(state.cycleStart, '2026-12-29');
+  assert.equal(activePlan(state).cycleStart, '2026-12-29');
   assert.equal(state.history[0].cycleWeek, 1);
   state = finishWorkout(state, 1, local(2027, 1, 5, 0, 10));
-  assert.equal(state.cycleStart, '2026-12-29');
+  assert.equal(activePlan(state).cycleStart, '2026-12-29');
   assert.equal(state.history[1].cycleWeek, 2);
   assert.equal(findSchemaProblem(state), null);
 });
@@ -116,12 +119,12 @@ test('contagem da semana segue a semana gravada na sessão, também após ajuste
 test('novo ciclo não conta sessões do ciclo anterior, mesmo no mesmo dia e na mesma semana numérica', () => {
   const today = local(2026, 12, 29, 9);
   let state = finishWorkout(loaded(), 0, today);
-  assert.equal(state.cycleStartedAt, today);
+  assert.equal(activePlan(state).cycleStartedAt, today);
   for (let step = 0; step < 6; step += 1) state = shiftCycleWeek(state, 1, today);
   state = restartCycle(state, today + 60000);
-  assert.deepEqual([state.cycleStart, state.cycleStartedAt], [null, null]);
+  assert.deepEqual([activePlan(state).cycleStart, activePlan(state).cycleStartedAt], [null, null]);
   state = finishWorkout(state, 1, today + 3 * 60000);
-  assert.deepEqual([state.cycleStart, state.cycleStartedAt], ['2026-12-29', today + 3 * 60000]);
+  assert.deepEqual([activePlan(state).cycleStart, activePlan(state).cycleStartedAt], ['2026-12-29', today + 3 * 60000]);
   assert.deepEqual(state.history.map((entry) => entry.cycleWeek), [1, 1]);
   const status = cycleStatus(state, today + 4 * 60000);
   assert.deepEqual([status.week, status.trainedThisWeek], [1, 1]);
@@ -129,7 +132,7 @@ test('novo ciclo não conta sessões do ciclo anterior, mesmo no mesmo dia e na 
 
 test('sessões de outro plano não contam na semana', () => {
   let state = finishWorkout(loaded(), 0, local(2026, 12, 1, 9));
-  state = { ...state, history: state.history.map((entry) => ({ ...entry, planHash: 'outro' })) };
+  state = { ...state, history: state.history.map((entry) => ({ ...entry, planId: 'outro' })) };
   assert.equal(cycleStatus(state, local(2026, 12, 2)).trainedThisWeek, 0);
 });
 
@@ -141,10 +144,10 @@ test('ajuste manual desloca o início em 7 dias dentro dos limites', () => {
     state = shiftCycleWeek(state, 1, today);
     assert.equal(cycleStatus(state, today).week, week);
   }
-  assert.equal(state.cycleStart, '2026-10-27');
+  assert.equal(activePlan(state).cycleStart, '2026-10-27');
   state = shiftCycleWeek(state, -1, today);
   assert.equal(cycleStatus(state, today).week, 5);
-  assert.equal(state.cycleStart, '2026-11-03');
+  assert.equal(activePlan(state).cycleStart, '2026-11-03');
 });
 
 test('avançar além da última semana conclui o ciclo; voltar retorna à última semana', () => {
@@ -163,8 +166,8 @@ test('passagem do tempo também conclui o ciclo e voltar vai direto à semana fi
   assert.equal(cycleStatus(state, later).kind, 'finished');
   const back = shiftCycleWeek(state, -1, later);
   assert.equal(cycleStatus(back, later).week, 6);
-  const boundary = weekNumber('2026-01-01', back.cycleStart);
-  assert.equal(weekNumber('2026-01-01', addDays(back.cycleStart, -1)), boundary - 1, 'início deslocado em múltiplo de 7 dias');
+  const boundary = weekNumber('2026-01-01', activePlan(back).cycleStart);
+  assert.equal(weekNumber('2026-01-01', addDays(activePlan(back).cycleStart, -1)), boundary - 1, 'início deslocado em múltiplo de 7 dias');
 });
 
 test('sessão feita após o fim do ciclo não recebe semana', () => {
@@ -179,31 +182,31 @@ test('iniciar novo ciclo zera o início, preserva o histórico e só vale após 
   assert.throws(() => restartCycle(state, today), RangeError);
   for (let step = 0; step < 6; step += 1) state = shiftCycleWeek(state, 1, today);
   const restarted = restartCycle(state, today);
-  assert.equal(restarted.cycleStart, null);
+  assert.equal(activePlan(restarted).cycleStart, null);
   assert.deepEqual(restarted.history, state.history);
   assert.equal(cycleStatus(restarted, today).kind, 'pending');
   const next = finishWorkout(restarted, 1, local(2026, 12, 3));
-  assert.equal(next.cycleStart, '2026-12-03');
+  assert.equal(activePlan(next).cycleStart, '2026-12-03');
   assert.equal(next.history.at(-1).cycleWeek, 1);
 });
 
 test('trocar de plano zera o ciclo', () => {
   const state = finishWorkout(loaded(), 0, local(2026, 12, 1));
   const replaced = replacePlan(state, samplePlan, 'hash-b', local(2026, 12, 2));
-  assert.deepEqual([replaced.cycleStart, replaced.cycleStartedAt], [null, null]);
+  assert.deepEqual([activePlan(replaced).cycleStart, activePlan(replaced).cycleStartedAt], [null, null]);
   assert.equal(cycleStatus(replaced, local(2026, 12, 2)).kind, 'pending');
 });
 
 test('plano sem ciclo não inicia ciclo nem grava semana', () => {
   const plan = { ...samplePlan, cycle: null };
   const state = finishWorkout(loaded(plan), 0, local(2026, 12, 1));
-  assert.equal(state.cycleStart, null);
+  assert.equal(activePlan(state).cycleStart, null);
   assert.equal(state.history[0].cycleWeek, null);
   assert.equal(cycleStatus(state, local(2026, 12, 1)), null);
   assert.equal(findSchemaProblem(state), null);
 });
 
-test('migração v1 → v2: plano sem ciclo, início nulo, histórico sem semana', () => {
+test('migração v1 → v3: plano sem ciclo, início nulo, histórico sem semana e sem cargas', () => {
   const v1 = {
     schemaVersion: 1,
     plan: { hash: 'hash-a', importedAt: 1, title: 'T', subtitle: '', workouts: samplePlan.workouts },
@@ -212,41 +215,43 @@ test('migração v1 → v2: plano sem ciclo, início nulo, histórico sem semana
   };
   const migrated = migrateState(v1);
   assert.equal(findSchemaProblem(migrated), null);
-  assert.equal(migrated.schemaVersion, 2);
-  assert.deepEqual([migrated.plan.parserVersion, migrated.plan.cycle, migrated.cycleStart, migrated.cycleStartedAt], [1, null, null, null]);
-  assert.equal(migrated.history[0].cycleWeek, null);
-  assert.deepEqual(migrated.activeSession, v1.activeSession);
+  assert.equal(migrated.schemaVersion, 3);
+  const plan = activePlan(migrated);
+  assert.deepEqual([plan.sourceHash, plan.parserVersion, plan.cycle, plan.cycleStart, plan.cycleStartedAt], ['hash-a', 1, null, null, null]);
+  assert.deepEqual([migrated.history[0].cycleWeek, migrated.history[0].exercises, migrated.history[0].planId], [null, null, plan.id]);
+  assert.deepEqual(migrated.activeSession, { planId: plan.id, workoutIndex: 0, startedAt: 2, done: [1], exercises: [] });
   assert.equal(migrateState(migrated), migrated);
-  assert.match(findSchemaProblem(migrateState({ ...v1, history: 'x' })), /histórico/);
+  assert.throws(() => migrateState({ ...v1, history: 'x' }), /histórico/);
 });
 
 test('reimportar com parser novo preserva sessão, histórico e início do ciclo', () => {
   let state = finishWorkout(loaded(), 0, local(2026, 12, 1));
   state = toggleExercise(state, 2, 3, local(2026, 12, 2));
-  const oldPlan = { ...state.plan, parserVersion: 1 };
-  const refreshed = refreshPlan({ ...state, plan: oldPlan }, samplePlan);
-  assert.equal(refreshed.plan.hash, 'hash-a');
-  assert.equal(refreshed.plan.parserVersion, samplePlan.parserVersion);
+  const older = withPlan(state, { parserVersion: 1 });
+  const refreshed = refreshPlan(older, samplePlan);
+  const plan = activePlan(refreshed);
+  assert.deepEqual([plan.id, plan.sourceHash, plan.parserVersion], [activePlan(state).id, 'hash-a', samplePlan.parserVersion]);
   assert.deepEqual(
-    [refreshed.activeSession, refreshed.history, refreshed.cycleStart, refreshed.cycleStartedAt],
-    [state.activeSession, state.history, state.cycleStart, state.cycleStartedAt],
+    [refreshed.activeSession, refreshed.history, plan.cycleStart, plan.cycleStartedAt],
+    [state.activeSession, state.history, activePlan(state).cycleStart, activePlan(state).cycleStartedAt],
   );
   assert.equal(findSchemaProblem(refreshed), null);
   const withoutCycle = refreshPlan(state, { ...samplePlan, cycle: null });
-  assert.deepEqual([withoutCycle.cycleStart, withoutCycle.cycleStartedAt], [null, null]);
+  assert.deepEqual([activePlan(withoutCycle).cycleStart, activePlan(withoutCycle).cycleStartedAt], [null, null]);
   assert.equal(findSchemaProblem(withoutCycle), null);
 });
 
-test('esquema v2 rejeita início de ciclo inválido ou sem ciclo no plano', () => {
+test('esquema rejeita início de ciclo inválido ou sem ciclo no plano', () => {
   const state = finishWorkout(loaded(), 0, local(2026, 12, 1));
-  assert.match(findSchemaProblem({ ...state, cycleStart: '2026-13-01' }), /início do ciclo/);
-  assert.match(findSchemaProblem({ ...state, cycleStart: undefined }), /início do ciclo/);
-  assert.match(findSchemaProblem({ ...state, plan: { ...state.plan, cycle: null } }), /início do ciclo/);
+  const plan = activePlan(state);
+  assert.match(findSchemaProblem(withPlan(state, { cycleStart: '2026-13-01' })), /plano/);
+  assert.match(findSchemaProblem(withPlan(state, { cycleStart: undefined })), /plano/);
+  assert.match(findSchemaProblem(withPlan(state, { cycle: null })), /plano/);
   assert.match(findSchemaProblem({ ...state, history: [{ ...state.history[0], cycleWeek: 0 }] }), /histórico/);
-  assert.match(findSchemaProblem({ ...state, cycleStartedAt: null }), /instante de início do ciclo/);
-  assert.match(findSchemaProblem({ ...state, cycleStart: null }), /instante de início do ciclo/);
-  const brokenPhases = { ...state.plan.cycle, phases: [state.plan.cycle.phases[0], state.plan.cycle.phases[2]] };
-  assert.match(findSchemaProblem({ ...state, plan: { ...state.plan, cycle: brokenPhases } }), /plano/);
+  assert.match(findSchemaProblem(withPlan(state, { cycleStartedAt: null })), /plano/);
+  assert.match(findSchemaProblem(withPlan(state, { cycleStart: null })), /plano/);
+  const brokenPhases = { ...plan.cycle, phases: [plan.cycle.phases[0], plan.cycle.phases[2]] };
+  assert.match(findSchemaProblem(withPlan(state, { cycle: brokenPhases })), /plano/);
 });
 
 test('selo da semana: sessão mais completa; em empate, a mais recente; só da semana e do ciclo atuais', () => {
@@ -261,7 +266,7 @@ test('selo da semana: sessão mais completa; em empate, a mais recente; só da s
   assert.equal(bestCompletionInCycleWeek(state, 0, 1), state.history[3]);
   assert.equal(bestCompletionInCycleWeek(state, 1, 1), null);
   assert.equal(bestCompletionInCycleWeek(state, 0, 2), null);
-  const restarted = { ...state, cycleStart: '2026-12-01', cycleStartedAt: t + 240000 };
+  const restarted = withPlan(state, { cycleStart: '2026-12-01', cycleStartedAt: t + 240000 });
   assert.equal(bestCompletionInCycleWeek(restarted, 0, 1), null);
-  assert.equal(bestCompletionInCycleWeek({ ...state, history: state.history.map((e) => ({ ...e, planHash: 'outro' })) }, 0, 1), null);
+  assert.equal(bestCompletionInCycleWeek({ ...state, history: state.history.map((e) => ({ ...e, planId: 'outro' })) }, 0, 1), null);
 });

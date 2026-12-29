@@ -1,11 +1,13 @@
 import { calendarDate } from './cycle.js';
-import { SCHEMA_VERSION, findSchemaProblem, migrateState } from './state.js';
+import { MigrationError, SCHEMA_VERSION, activePlan, findSchemaProblem, migrateState } from './state.js';
 
 export const BACKUP_APP_ID = 'konglift';
-export const BACKUP_FORMAT = 1;
+export const BACKUP_FORMAT = 2;
+export const LEGACY_BACKUP_FORMAT = 1;
 export const APP_VERSION = '1.1.0';
-export const MAX_BACKUP_BYTES = 2 * 1024 * 1024;
+export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
 export const BACKUP_MIME_TYPE = 'application/json';
+const LEGACY_SCHEMA_LIMIT = 2;
 
 export class BackupFormatError extends Error {
   constructor(message) {
@@ -16,35 +18,43 @@ export class BackupFormatError extends Error {
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isPositiveInteger = (value) => Number.isInteger(value) && value >= 1;
+const isSha256 = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const toHex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
 export const backupFileName = (timestamp) => `konglift-backup-${calendarDate(timestamp)}.json`;
 
-export const hasBackupContent = (state) => Boolean(state.plan) || state.history.length > 0;
+export const hasBackupContent = (state) => state.plans.length > 0 || state.history.length > 0;
 
 export function summarizeState(state) {
-  return { planTitle: state.plan ? state.plan.title : null, sessions: state.history.length };
+  return { planTitle: activePlan(state)?.title ?? null, sessions: state.history.length };
 }
 
-async function stateDigest(state, digest) {
-  return toHex(await digest(new TextEncoder().encode(JSON.stringify(state))));
+async function sha256Of(value, digest) {
+  return toHex(await digest(new TextEncoder().encode(JSON.stringify(value))));
 }
 
-export async function createBackup(state, timestamp, digest) {
-  const problem = findSchemaProblem(state);
+export async function createBackup(model, timestamp, digest) {
+  const problem = findSchemaProblem(model);
   if (problem) throw new BackupFormatError(`Estado inválido não foi exportado: ${problem}.`);
-  const envelope = {
+  const state = {
+    schemaVersion: model.schemaVersion,
+    plans: model.plans,
+    activePlanId: model.activePlanId,
+    activeSession: model.activeSession,
+  };
+  const header = {
     app: BACKUP_APP_ID,
     backupFormat: BACKUP_FORMAT,
     appVersion: APP_VERSION,
-    schemaVersion: state.schemaVersion,
+    schemaVersion: model.schemaVersion,
     exportedAt: new Date(timestamp).toISOString(),
-    stateSha256: await stateDigest(state, digest),
-    state,
+    stateSha256: await sha256Of(state, digest),
+    historySha256: await sha256Of(model.history, digest),
   };
-  const text = JSON.stringify(envelope, null, 2);
+  const lines = Object.entries(header).map(([name, value]) => `  ${JSON.stringify(name)}: ${JSON.stringify(value)},`);
+  const text = ['{', ...lines, `  "state": ${JSON.stringify(state)},`, `  "history": ${JSON.stringify(model.history)}`, '}', ''].join('\n');
   if (new TextEncoder().encode(text).length > MAX_BACKUP_BYTES) {
-    throw new BackupFormatError('O backup ficaria maior que 2 MB e não poderia ser restaurado.');
+    throw new BackupFormatError('O backup ficaria maior que 10 MB e não poderia ser restaurado.');
   }
   return text;
 }
@@ -55,9 +65,65 @@ function requireField(envelope, name, isValid) {
   }
 }
 
+async function requireDigest(value, expected, digest) {
+  if ((await sha256Of(value, digest)) !== expected) {
+    throw new BackupFormatError('A verificação SHA-256 falhou: o arquivo foi alterado ou está corrompido.');
+  }
+}
+
+function requireKnownSchema(envelope) {
+  if (envelope.schemaVersion !== envelope.state.schemaVersion) {
+    throw new BackupFormatError('O backup é inconsistente: a versão do esquema não confere com o estado salvo.');
+  }
+  if (envelope.schemaVersion > SCHEMA_VERSION) {
+    throw new BackupFormatError(
+      `O backup usa o esquema de dados ${envelope.schemaVersion}, mais novo que o deste app (${SCHEMA_VERSION}). Atualize o KongLift para restaurá-lo.`,
+    );
+  }
+}
+
+function validated(state) {
+  const problem = findSchemaProblem(state);
+  if (problem) throw new BackupFormatError(`O conteúdo do backup é inválido: ${problem}.`);
+  return state;
+}
+
+async function readLegacy(envelope, digest) {
+  requireField(envelope, 'state', isObject);
+  requireField(envelope, 'stateSha256', isSha256);
+  requireField(envelope, 'schemaVersion', isPositiveInteger);
+  await requireDigest(envelope.state, envelope.stateSha256, digest);
+  requireKnownSchema(envelope);
+  if (envelope.schemaVersion > LEGACY_SCHEMA_LIMIT) {
+    throw new BackupFormatError('O backup é inconsistente: o formato 1 não comporta o esquema de dados atual.');
+  }
+  try {
+    return validated(migrateState(envelope.state));
+  } catch (error) {
+    if (error instanceof MigrationError) throw new BackupFormatError(`O conteúdo do backup é inválido: ${error.message}.`);
+    throw error;
+  }
+}
+
+async function readCurrent(envelope, digest) {
+  requireField(envelope, 'state', isObject);
+  requireField(envelope, 'history', Array.isArray);
+  requireField(envelope, 'stateSha256', isSha256);
+  requireField(envelope, 'historySha256', isSha256);
+  requireField(envelope, 'schemaVersion', isPositiveInteger);
+  await requireDigest(envelope.state, envelope.stateSha256, digest);
+  await requireDigest(envelope.history, envelope.historySha256, digest);
+  requireKnownSchema(envelope);
+  if (envelope.schemaVersion !== SCHEMA_VERSION) {
+    throw new BackupFormatError('O backup é inconsistente: o formato 2 exige o esquema de dados 3.');
+  }
+  const { schemaVersion, plans, activePlanId, activeSession } = envelope.state;
+  return validated({ schemaVersion, plans, activePlanId, activeSession, history: envelope.history });
+}
+
 export async function readBackup(bytes, digest) {
   if (bytes.byteLength > MAX_BACKUP_BYTES) {
-    throw new BackupFormatError('O arquivo tem mais de 2 MB e não pode ser um backup do KongLift.');
+    throw new BackupFormatError('O arquivo tem mais de 10 MB e não pode ser um backup do KongLift.');
   }
   let envelope;
   try {
@@ -68,43 +134,15 @@ export async function readBackup(bytes, digest) {
   if (!isObject(envelope) || envelope.app !== BACKUP_APP_ID) {
     throw new BackupFormatError('O arquivo não é um backup do KongLift.');
   }
-  if (envelope.backupFormat !== BACKUP_FORMAT) {
+  if (envelope.backupFormat !== BACKUP_FORMAT && envelope.backupFormat !== LEGACY_BACKUP_FORMAT) {
     throw new BackupFormatError(
       `Formato de backup desconhecido (${JSON.stringify(envelope.backupFormat) ?? 'ausente'}). Atualize o KongLift para restaurá-lo.`,
     );
   }
-  requireField(envelope, 'state', isObject);
-  requireField(envelope, 'stateSha256', (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value));
-  requireField(envelope, 'schemaVersion', isPositiveInteger);
   requireField(envelope, 'exportedAt', (value) => typeof value === 'string' && Number.isFinite(Date.parse(value)));
   requireField(envelope, 'appVersion', (value) => typeof value === 'string');
-  if ((await stateDigest(envelope.state, digest)) !== envelope.stateSha256) {
-    throw new BackupFormatError('A verificação SHA-256 falhou: o arquivo foi alterado ou está corrompido.');
-  }
-  if (envelope.schemaVersion !== envelope.state.schemaVersion) {
-    throw new BackupFormatError('O backup é inconsistente: a versão do esquema não confere com o estado salvo.');
-  }
-  if (envelope.schemaVersion > SCHEMA_VERSION) {
-    throw new BackupFormatError(
-      `O backup usa o esquema de dados ${envelope.schemaVersion}, mais novo que o deste app (${SCHEMA_VERSION}). Atualize o KongLift para restaurá-lo.`,
-    );
-  }
-  const state = migrateState(envelope.state);
-  const problem = findSchemaProblem(state);
-  if (problem) throw new BackupFormatError(`O conteúdo do backup é inválido: ${problem}.`);
-  return { state, exportedAt: Date.parse(envelope.exportedAt), appVersion: envelope.appVersion };
-}
-
-export function readSafetyCopy(raw) {
-  let state;
-  try {
-    state = migrateState(JSON.parse(raw));
-  } catch {
-    throw new BackupFormatError('A cópia de segurança não é um JSON válido.');
-  }
-  const problem = findSchemaProblem(state);
-  if (problem) throw new BackupFormatError(`A cópia de segurança é inválida: ${problem}.`);
-  return state;
+  const state = envelope.backupFormat === BACKUP_FORMAT ? await readCurrent(envelope, digest) : await readLegacy(envelope, digest);
+  return { state, exportedAt: Date.parse(envelope.exportedAt), appVersion: envelope.appVersion, backupFormat: envelope.backupFormat };
 }
 
 export function createBrowserBackupIO(win) {
