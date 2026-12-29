@@ -11,6 +11,16 @@ import {
   finishActiveSession,
   latestCompletionToday,
 } from './state.js';
+import {
+  MAX_BACKUP_BYTES,
+  BackupFormatError,
+  backupFileName,
+  createBackup,
+  hasBackupContent,
+  readBackup,
+  selectBackupIO,
+  summarizeState,
+} from './backup.js';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const INFO_NOTICE_MS = 6000;
@@ -36,6 +46,7 @@ export function parseRoute(hash) {
   if (workoutMatch) return { name: 'workout', workoutIndex: Number(workoutMatch[1]) };
   if (hash === '#/historico') return { name: 'history' };
   if (hash === '#/concluido') return { name: 'finished' };
+  if (hash === '#/backup') return { name: 'backup' };
   return { name: 'home' };
 }
 
@@ -44,7 +55,7 @@ const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const toHex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
 function describeError(error) {
-  if (error instanceof PlanFormatError) return error.message;
+  if (error instanceof PlanFormatError || error?.name === 'BackupFormatError') return error.message;
   if (error?.name === 'QuotaExceededError') return 'Sem espaço para salvar os dados no aparelho.';
   if (error?.name === 'StorageWriteError') return error.message;
   return 'Não foi possível salvar os dados.';
@@ -55,16 +66,19 @@ export function createApp({
   storage,
   now = () => Date.now(),
   digest = (bytes) => win.crypto.subtle.digest('SHA-256', bytes),
+  backupIO = selectBackupIO(win),
 }) {
   const doc = win.document;
   const root = doc.getElementById('app');
   const notice = doc.getElementById('notice');
   const fileInput = doc.getElementById('plan-file');
+  const backupInput = doc.getElementById('backup-file');
   let state = null;
   let refreshScreen = null;
   let closeOpenDialog = null;
   let noticeTimer = null;
   let listenersAttached = false;
+  let backupBusy = false;
 
   function el(tag, props = {}, ...children) {
     const node = doc.createElement(tag);
@@ -101,7 +115,7 @@ export function createApp({
     if (kind === 'info') noticeTimer = win.setTimeout(hideNotice, INFO_NOTICE_MS);
   }
 
-  function confirmDialog({ title, message, confirmLabel, cancelLabel = 'Cancelar', destructive = false }) {
+  function confirmDialog({ title, message, details = null, confirmLabel, cancelLabel = 'Cancelar', destructive = false }) {
     closeOpenDialog?.(false);
     return new Promise((resolve) => {
       const close = (confirmed) => {
@@ -122,6 +136,7 @@ export function createApp({
           { className: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dialog-title' },
           el('h2', { id: 'dialog-title' }, title),
           el('p', { className: 'dialog-message' }, message),
+          details,
           el(
             'div',
             { className: 'dialog-actions' },
@@ -171,6 +186,7 @@ export function createApp({
   }
 
   function buildScreen(route) {
+    if (route.name === 'backup') return backupScreen();
     if (!state.plan) return homeScreen();
     if (route.name === 'workout' && route.workoutIndex < state.plan.workouts.length) {
       return workoutScreen(route.workoutIndex);
@@ -219,6 +235,7 @@ export function createApp({
             el('p', { className: 'muted' }, 'Importe o arquivo HTML do seu plano de treino para começar.'),
             importButton('Importar plano', 'btn btn-primary btn-block'),
           ),
+          backupButton(),
         ),
       );
     }
@@ -243,7 +260,16 @@ export function createApp({
           { type: 'button', className: 'btn btn-secondary btn-block', 'data-action': 'history', onClick: () => navigate('#/historico') },
           `Histórico (${state.history.length})`,
         ),
+        backupButton(),
       ),
+    );
+  }
+
+  function backupButton() {
+    return el(
+      'button',
+      { type: 'button', className: 'btn btn-secondary btn-block', 'data-action': 'backup', onClick: () => navigate('#/backup') },
+      'Backup',
     );
   }
 
@@ -569,6 +595,131 @@ export function createApp({
     );
   }
 
+  function summaryFacts(summary, ...extra) {
+    return el(
+      'dl',
+      { className: 'facts' },
+      fact('Plano', summary.planTitle ?? 'Nenhum plano'),
+      fact('Histórico', plural(summary.sessions, 'sessão', 'sessões')),
+      ...extra,
+    );
+  }
+
+  function backupScreen() {
+    const canExport = hasBackupContent(state);
+    return screen(
+      topBar('Backup', { showBack: true }),
+      content(
+        el(
+          'section',
+          { className: 'card backup-card', 'data-section': 'current' },
+          el('h2', { className: 'card-title' }, 'Dados atuais'),
+          summaryFacts(summarizeState(state)),
+        ),
+        el(
+          'section',
+          { className: 'card backup-card' },
+          el('h2', { className: 'card-title' }, 'Exportar backup'),
+          el('p', { className: 'muted' }, 'Gera um arquivo JSON com o plano, o ciclo, o histórico e o treino em andamento.'),
+          canExport ? null : el('p', { className: 'muted' }, 'Nada para exportar: importe um plano primeiro.'),
+          el(
+            'button',
+            { type: 'button', className: 'btn btn-primary btn-block', 'data-action': 'export-backup', disabled: !canExport, onClick: onExportBackup },
+            'Exportar backup',
+          ),
+        ),
+        el(
+          'section',
+          { className: 'card backup-card backup-card-danger' },
+          el('h2', { className: 'card-title' }, 'Restaurar backup'),
+          el(
+            'p',
+            { className: 'muted' },
+            'Substitui todos os dados atuais pelos do arquivo escolhido. Antes, uma cópia dos dados atuais é guardada no armazenamento interno do app.',
+          ),
+          el(
+            'button',
+            { type: 'button', className: 'btn btn-danger btn-block', 'data-action': 'restore-backup', onClick: () => backupInput.click() },
+            'Restaurar backup',
+          ),
+        ),
+      ),
+    );
+  }
+
+  async function onExportBackup() {
+    if (backupBusy || !hasBackupContent(state)) return;
+    backupBusy = true;
+    hideNotice();
+    const timestamp = now();
+    try {
+      const text = await createBackup(state, timestamp, digest);
+      const result = await backupIO.exportBackup(backupFileName(timestamp), text);
+      if (result.status === 'saved') showNotice(`Backup salvo${result.name ? `: ${result.name}` : ''}.`);
+      else if (result.status === 'downloaded') showNotice(`Download do backup iniciado: ${result.name}.`);
+      else if (result.status === 'cancelled') showNotice('Exportação cancelada. Nenhum arquivo foi gravado.');
+      else showNotice('Não foi possível gravar o arquivo de backup.', 'error');
+    } catch (error) {
+      showNotice(`Não foi possível exportar o backup. ${describeError(error)}`, 'error');
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  function restoreComparison(backup) {
+    const exportedAt = `${shortDate.format(backup.exportedAt)} às ${clockTime.format(backup.exportedAt)}`;
+    return el(
+      'div',
+      { className: 'restore-compare' },
+      el('p', { className: 'compare-title' }, 'Hoje'),
+      summaryFacts(summarizeState(state)),
+      el('p', { className: 'compare-title' }, 'Backup'),
+      summaryFacts(summarizeState(backup.state), fact('Exportado em', exportedAt)),
+    );
+  }
+
+  async function restoreFile(file) {
+    if (backupBusy) return;
+    backupBusy = true;
+    hideNotice();
+    const fail = (error) =>
+      showNotice(`Não foi possível restaurar o backup. ${describeError(error)} Nenhum dado foi alterado.`, 'error');
+    try {
+      let backup;
+      try {
+        if (file.size > MAX_BACKUP_BYTES) {
+          throw new BackupFormatError('O arquivo tem mais de 2 MB e não pode ser um backup do KongLift.');
+        }
+        backup = await readBackup(await file.arrayBuffer(), digest);
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      const confirmed = await confirmDialog({
+        title: 'Restaurar backup?',
+        message: 'Todos os dados atuais serão substituídos pelos do backup. Uma cópia dos dados atuais será guardada no armazenamento interno do app.',
+        details: restoreComparison(backup),
+        confirmLabel: 'Substituir dados',
+        destructive: true,
+      });
+      if (!confirmed) return;
+      try {
+        storage.replaceAll(backup.state, now());
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      state = backup.state;
+      render();
+      const summary = summarizeState(state);
+      showNotice(
+        `Backup restaurado: ${summary.planTitle ? `plano “${summary.planTitle}”` : 'sem plano'}, ${plural(summary.sessions, 'sessão', 'sessões')} no histórico.`,
+      );
+    } finally {
+      backupBusy = false;
+    }
+  }
+
   function decodeUtf8(bytes) {
     try {
       return new win.TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -627,6 +778,11 @@ export function createApp({
       const [file] = fileInput.files ?? [];
       fileInput.value = '';
       if (file) importFile(file);
+    });
+    backupInput.addEventListener('change', () => {
+      const [file] = backupInput.files ?? [];
+      backupInput.value = '';
+      if (file) restoreFile(file);
     });
     win.addEventListener('popstate', () => {
       closeOpenDialog?.(false);
@@ -705,5 +861,5 @@ export function createApp({
     return false;
   }
 
-  return { start, importFile, handleBack };
+  return { start, importFile, restoreFile, handleBack };
 }

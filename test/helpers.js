@@ -12,9 +12,11 @@ import {
 export const ASSETS_DIR = new URL('../app/src/main/assets/', import.meta.url);
 export const SAMPLE_URL = new URL('../amostras/treino_readaptacao.html', import.meta.url);
 export const HOSTILE_URL = new URL('./fixtures/conteudo_hostil.html', import.meta.url);
+export const BACKUP_V1_URL = new URL('./fixtures/backup_schema_v1.json', import.meta.url);
 
 export const readSample = () => readFileSync(SAMPLE_URL, 'utf8');
 export const readHostile = () => readFileSync(HOSTILE_URL, 'utf8');
+export const readBackupV1 = () => readFileSync(BACKUP_V1_URL, 'utf8');
 export const readSampleWithoutCycle = () => readSample().replace(/<table><thead><tr><th>Período<\/th>[\s\S]*?<\/table>/u, '');
 
 export function createWindow() {
@@ -40,6 +42,7 @@ export function createFakeBridge({ content = null, failSaves = false, failLoad =
     failSaves,
     failLoad,
     backups: new Map(),
+    safetyCopies: new Map(),
     load() {
       if (this.failLoad) return JSON.stringify({ error: 'IOException' });
       return JSON.stringify(this.content === null ? { found: false } : { found: true, content: this.content });
@@ -56,10 +59,34 @@ export function createFakeBridge({ content = null, failSaves = false, failLoad =
       this.content = null;
       return name;
     },
+    saveSafetyCopy(timestamp) {
+      if (this.failSaves) return null;
+      if (this.content === null) return '';
+      const name = `state.pre-restore.${timestamp}.json`;
+      this.safetyCopies.set(name, this.content);
+      return name;
+    },
   };
 }
 
-export function bootApp({ raw = null, clock = createClock(), wrapStorage = (storage) => storage, bridge = null } = {}) {
+export function createFakeBackupIO(result = (name) => ({ status: 'downloaded', name })) {
+  return {
+    exports: [],
+    result,
+    async exportBackup(name, content) {
+      this.exports.push({ name, content });
+      return this.result(name, content);
+    },
+  };
+}
+
+export function bootApp({
+  raw = null,
+  clock = createClock(),
+  wrapStorage = (storage) => storage,
+  bridge = null,
+  backupIO = createFakeBackupIO(),
+} = {}) {
   const window = createWindow();
   if (raw !== null && !bridge) window.localStorage.setItem(STORAGE_KEY, raw);
   const backend = bridge ? createBridgeBackend(bridge) : createLocalStorageBackend(window.localStorage);
@@ -69,6 +96,7 @@ export function bootApp({ raw = null, clock = createClock(), wrapStorage = (stor
     storage,
     now: () => clock.now(),
     digest: (bytes) => webcrypto.subtle.digest('SHA-256', bytes),
+    backupIO,
   });
   const loaded = app.start();
   return {
@@ -77,6 +105,7 @@ export function bootApp({ raw = null, clock = createClock(), wrapStorage = (stor
     app,
     clock,
     loaded,
+    backupIO,
     rawState: () => (bridge ? bridge.content : window.localStorage.getItem(STORAGE_KEY)),
   };
 }
@@ -84,6 +113,13 @@ export function bootApp({ raw = null, clock = createClock(), wrapStorage = (stor
 export function selectFile(window, content, name = 'plano.html') {
   const file = new window.File([content], name, { type: 'text/html' });
   const input = window.document.getElementById('plan-file');
+  Object.defineProperty(input, 'files', { value: [file], configurable: true });
+  input.dispatchEvent(new window.Event('change'));
+}
+
+export function selectBackupFile(window, content, name = 'konglift-backup.json', type = 'application/json') {
+  const file = new window.File([content], name, { type });
+  const input = window.document.getElementById('backup-file');
   Object.defineProperty(input, 'files', { value: [file], configurable: true });
   input.dispatchEvent(new window.Event('change'));
 }

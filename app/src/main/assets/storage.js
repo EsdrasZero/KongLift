@@ -2,6 +2,8 @@ import { findSchemaProblem, migrateState } from './state.js';
 
 export const STORAGE_KEY = 'konglift.state';
 export const BACKUP_KEY_PREFIX = 'konglift.backup.';
+export const SAFETY_COPY_KEY_PREFIX = 'konglift.pre-restore.';
+export const SAFETY_COPIES_KEPT = 3;
 
 export class StorageBlockedError extends Error {
   constructor(message) {
@@ -35,6 +37,24 @@ export function createLocalStorageBackend(storage, key = STORAGE_KEY) {
       storage.removeItem(key);
       return backupKey;
     },
+    saveSafetyCopy(timestamp) {
+      const raw = storage.getItem(key);
+      if (raw === null) return null;
+      const copyKey = `${SAFETY_COPY_KEY_PREFIX}${timestamp}`;
+      storage.setItem(copyKey, raw);
+      const stamps = [];
+      for (let i = 0; i < storage.length; i += 1) {
+        const name = storage.key(i);
+        if (name?.startsWith(SAFETY_COPY_KEY_PREFIX) && name !== copyKey) {
+          stamps.push(Number(name.slice(SAFETY_COPY_KEY_PREFIX.length)));
+        }
+      }
+      stamps
+        .sort((a, b) => b - a)
+        .slice(SAFETY_COPIES_KEPT - 1)
+        .forEach((stamp) => storage.removeItem(`${SAFETY_COPY_KEY_PREFIX}${stamp}`));
+      return copyKey;
+    },
   };
 }
 
@@ -65,6 +85,13 @@ export function createBridgeBackend(bridge) {
         throw new StorageWriteError('Não foi possível guardar a cópia de segurança no aparelho.');
       }
       return backupName;
+    },
+    saveSafetyCopy(timestamp) {
+      const copyName = bridge.saveSafetyCopy(String(timestamp));
+      if (typeof copyName !== 'string') {
+        throw new StorageWriteError('Não foi possível guardar a cópia de segurança no aparelho.');
+      }
+      return copyName.length > 0 ? copyName : null;
     },
   };
 }
@@ -111,11 +138,23 @@ export function createStorage({ backend = selectBackend() } = {}) {
     backend.write(JSON.stringify(state));
   }
 
+  function replaceAll(state, timestamp) {
+    if (!writable) {
+      throw new StorageBlockedError('Gravação bloqueada: os dados salvos não foram carregados com sucesso.');
+    }
+    const problem = findSchemaProblem(state);
+    if (problem) throw new Error(`Estado inválido não foi gravado: ${problem}.`);
+    const raw = JSON.stringify(state);
+    const safetyCopy = backend.saveSafetyCopy(timestamp);
+    backend.write(raw);
+    return safetyCopy;
+  }
+
   function archiveCorrupted(timestamp) {
     const backupName = backend.archive(timestamp);
     writable = true;
     return backupName;
   }
 
-  return { load, save, archiveCorrupted };
+  return { load, save, replaceAll, archiveCorrupted };
 }

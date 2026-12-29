@@ -1,0 +1,333 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, webcrypto } from 'node:crypto';
+import { JSDOM } from 'jsdom';
+import { parsePlan } from '../app/src/main/assets/parser.js';
+import { createEmptyState, replacePlan, toggleExercise, finishActiveSession, SCHEMA_VERSION } from '../app/src/main/assets/state.js';
+import {
+  APP_VERSION,
+  BACKUP_FORMAT,
+  MAX_BACKUP_BYTES,
+  BackupFormatError,
+  backupFileName,
+  createBackup,
+  readBackup,
+  hasBackupContent,
+  createBrowserBackupIO,
+  createBridgeBackupIO,
+  selectBackupIO,
+} from '../app/src/main/assets/backup.js';
+import {
+  createStorage,
+  createLocalStorageBackend,
+  createBridgeBackend,
+  STORAGE_KEY,
+  SAFETY_COPY_KEY_PREFIX,
+  StorageBlockedError,
+  StorageWriteError,
+} from '../app/src/main/assets/storage.js';
+import { createFakeBridge, readBackupV1, readSample } from './helpers.js';
+
+const digest = (bytes) => webcrypto.subtle.digest('SHA-256', bytes);
+const encode = (text) => new TextEncoder().encode(text);
+const read = (text) => readBackup(encode(text), digest);
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+const { DOMParser } = new JSDOM('').window;
+const at = (hour, minute = 0) => new Date(2026, 11, 29, hour, minute).getTime();
+
+function fullState() {
+  let state = replacePlan(createEmptyState(), parsePlan(readSample(), DOMParser), 'hash-a', at(7));
+  state = toggleExercise(state, 0, 1, at(8));
+  state = finishActiveSession(state, at(9));
+  return toggleExercise(state, 2, 3, at(10));
+}
+
+function envelopeWith(state, overrides = {}) {
+  return JSON.stringify({
+    app: 'konglift',
+    backupFormat: BACKUP_FORMAT,
+    appVersion: APP_VERSION,
+    schemaVersion: state.schemaVersion,
+    exportedAt: '2026-12-29T13:00:00.000Z',
+    stateSha256: sha256(JSON.stringify(state)),
+    state,
+    ...overrides,
+  });
+}
+
+async function rejection(text) {
+  await assert.rejects(read(text), BackupFormatError);
+  try {
+    await read(text);
+  } catch (error) {
+    return error.message;
+  }
+}
+
+test('nome sugerido usa a data local', () => {
+  assert.equal(backupFileName(new Date(2026, 0, 5, 23, 59).getTime()), 'konglift-backup-2026-01-05.json');
+});
+
+test('envelope traz app, formato, versões, data da exportação, SHA-256 do estado e o estado', async () => {
+  const state = fullState();
+  const envelope = JSON.parse(await createBackup(state, Date.UTC(2026, 11, 29, 13, 0), digest));
+  assert.deepEqual(Object.keys(envelope), ['app', 'backupFormat', 'appVersion', 'schemaVersion', 'exportedAt', 'stateSha256', 'state']);
+  assert.equal(envelope.app, 'konglift');
+  assert.equal(envelope.backupFormat, 1);
+  assert.equal(envelope.appVersion, '1.1.0');
+  assert.equal(envelope.schemaVersion, SCHEMA_VERSION);
+  assert.equal(envelope.exportedAt, '2026-12-29T13:00:00.000Z');
+  assert.equal(envelope.stateSha256, sha256(JSON.stringify(state)));
+  assert.deepEqual(envelope.state, state);
+});
+
+test('ida e volta preserva plano, ciclo, histórico e sessão em andamento', async () => {
+  const state = fullState();
+  assert.ok(state.plan.cycle && state.cycleStart && state.history.length === 1 && state.activeSession);
+  const restored = await read(await createBackup(state, at(11), digest));
+  assert.deepEqual(restored.state, state);
+  assert.equal(restored.exportedAt, at(11));
+});
+
+test('estado inválido não é exportado', async () => {
+  await assert.rejects(createBackup({ ...createEmptyState(), history: 'x' }, at(8), digest), /Estado inválido não foi exportado/);
+});
+
+test('arquivo adulterado: hash divergente', async () => {
+  const text = await createBackup(fullState(), at(11), digest);
+  const tampered = text.replace('"done": 1,', '"done": 7,');
+  assert.notEqual(tampered, text);
+  assert.match(await rejection(tampered), /SHA-256 falhou/);
+});
+
+test('arquivo truncado: não é JSON', async () => {
+  const text = await createBackup(fullState(), at(11), digest);
+  for (const cut of [text.length - 1, Math.floor(text.length / 2), 10]) {
+    assert.match(await rejection(text.slice(0, cut)), /não é um JSON válido/);
+  }
+});
+
+test('arquivo que não é JSON nem UTF-8', async () => {
+  assert.match(await rejection(readSample()), /não é um JSON válido/);
+  await assert.rejects(readBackup(new Uint8Array([0x7b, 0xff, 0x7d]), digest), /não é um JSON válido/);
+});
+
+test('JSON que não é backup do KongLift', async () => {
+  for (const text of ['[]', 'null', '"texto"', '{}', JSON.stringify({ app: 'outro', state: {} }), JSON.stringify(createEmptyState())]) {
+    assert.match(await rejection(text), /não é um backup do KongLift/, text);
+  }
+});
+
+test('acima do limite de tamanho', async () => {
+  assert.match(await rejection(' '.repeat(MAX_BACKUP_BYTES + 1)), /mais de 2 MB/);
+});
+
+test('formato de backup desconhecido', async () => {
+  const state = createEmptyState();
+  assert.match(await rejection(envelopeWith(state, { backupFormat: 2 })), /Formato de backup desconhecido \(2\)/);
+  assert.match(await rejection(envelopeWith(state, { backupFormat: undefined })), /Formato de backup desconhecido \(ausente\)/);
+});
+
+test('schemaVersion mais novo que o do app é rejeitado mesmo com hash correto', async () => {
+  const newer = { ...createEmptyState(), schemaVersion: SCHEMA_VERSION + 1 };
+  assert.match(await rejection(envelopeWith(newer)), /esquema de dados 3, mais novo que o deste app \(2\)/);
+});
+
+test('schemaVersion do envelope diferente do estado é inconsistente', async () => {
+  assert.match(await rejection(envelopeWith(createEmptyState(), { schemaVersion: 1 })), /inconsistente/);
+});
+
+test('campos obrigatórios ausentes ou inválidos', async () => {
+  const state = createEmptyState();
+  for (const [field, value] of [
+    ['state', undefined],
+    ['state', []],
+    ['stateSha256', 'abc'],
+    ['schemaVersion', 0],
+    ['exportedAt', 'ontem'],
+    ['appVersion', 1],
+  ]) {
+    assert.match(await rejection(envelopeWith(state, { [field]: value })), new RegExp(`campo “${field}”`), field);
+  }
+});
+
+test('estado com hash correto mas esquema inválido é rejeitado pela validação normal', async () => {
+  assert.match(await rejection(envelopeWith({ ...createEmptyState(), history: 'x' })), /conteúdo do backup é inválido: histórico/);
+});
+
+test('fixture de esquema v1 passa pela migração antes da validação', async () => {
+  const { state, exportedAt, appVersion } = await read(readBackupV1());
+  assert.equal(state.schemaVersion, SCHEMA_VERSION);
+  assert.equal(state.plan.title, 'Plano antigo v1');
+  assert.equal(state.plan.parserVersion, 1);
+  assert.equal(state.plan.cycle, null);
+  assert.deepEqual(state.activeSession.done, [0, 2]);
+  assert.deepEqual(state.history.map((entry) => entry.cycleWeek), [null, null]);
+  assert.equal(exportedAt, Date.UTC(2026, 10, 5, 12, 30));
+  assert.equal(appVersion, '1.0.0');
+});
+
+test('há conteúdo para exportar só com plano ou histórico', () => {
+  assert.equal(hasBackupContent(createEmptyState()), false);
+  assert.equal(hasBackupContent(fullState()), true);
+});
+
+test('navegador: exporta por download com blob JSON e libera a URL', async () => {
+  const { window } = new JSDOM('<body></body>', { url: 'http://localhost/' });
+  const created = [];
+  const revoked = [];
+  const clicks = [];
+  window.URL.createObjectURL = (blob) => {
+    created.push(blob);
+    return 'blob:http://localhost/1';
+  };
+  window.URL.revokeObjectURL = (url) => revoked.push(url);
+  window.document.addEventListener('click', (event) => {
+    event.preventDefault();
+    clicks.push({ href: event.target.href, download: event.target.download });
+  });
+  const result = await createBrowserBackupIO(window).exportBackup('konglift-backup-2026-12-29.json', '{"a":1}');
+  assert.deepEqual(result, { status: 'downloaded', name: 'konglift-backup-2026-12-29.json' });
+  assert.deepEqual(clicks, [{ href: 'blob:http://localhost/1', download: 'konglift-backup-2026-12-29.json' }]);
+  assert.equal(created[0].type, 'application/json');
+  assert.equal(await created[0].text(), '{"a":1}');
+  assert.equal(window.document.querySelector('a'), null);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(revoked, ['blob:http://localhost/1']);
+});
+
+function fakeExportBridge(scope) {
+  return {
+    calls: [],
+    accept: true,
+    exportBackup(requestId, name, content) {
+      this.calls.push({ requestId, name, content });
+      return this.accept;
+    },
+    answer(result) {
+      scope.onAndroidBackupResult(result);
+    },
+  };
+}
+
+test('ponte: resultado salvo, cancelado e erro chegam ao JS pelo identificador da requisição', async () => {
+  const scope = {};
+  const bridge = fakeExportBridge(scope);
+  const io = createBridgeBackupIO(bridge, scope);
+  const first = io.exportBackup('a.json', 'A');
+  const second = io.exportBackup('b.json', 'B');
+  assert.deepEqual(bridge.calls.map(({ requestId, name, content }) => [requestId, name, content]), [['1', 'a.json', 'A'], ['2', 'b.json', 'B']]);
+  bridge.answer({ requestId: '2', status: 'cancelled' });
+  bridge.answer({ requestId: '1', status: 'saved', name: 'meu-backup.json' });
+  assert.deepEqual(await first, { status: 'saved', name: 'meu-backup.json' });
+  assert.deepEqual(await second, { status: 'cancelled', name: null });
+  const third = io.exportBackup('c.json', 'C');
+  bridge.answer({ requestId: '3', status: 'error' });
+  assert.deepEqual(await third, { status: 'error', name: null });
+});
+
+test('ponte: recusa, exceção, status desconhecido e resposta sem requisição pendente', async () => {
+  const scope = {};
+  const bridge = fakeExportBridge(scope);
+  const io = createBridgeBackupIO(bridge, scope);
+  bridge.accept = false;
+  assert.deepEqual(await io.exportBackup('a.json', 'A'), { status: 'error', name: null });
+  bridge.exportBackup = () => {
+    throw new Error('ponte indisponível');
+  };
+  assert.deepEqual(await io.exportBackup('b.json', 'B'), { status: 'error', name: null });
+  bridge.exportBackup = () => true;
+  const pending = io.exportBackup('c.json', 'C');
+  bridge.answer({ requestId: '99', status: 'saved' });
+  bridge.answer(null);
+  bridge.answer({ requestId: '3', status: 'talvez' });
+  assert.deepEqual(await pending, { status: 'error', name: null });
+});
+
+test('seleção do adaptador de exportação: ponte quando window.AndroidBackup existe', async () => {
+  const scope = {};
+  scope.AndroidBackup = fakeExportBridge(scope);
+  const io = selectBackupIO(scope);
+  const pending = io.exportBackup('a.json', 'A');
+  assert.equal(typeof scope.onAndroidBackupResult, 'function');
+  scope.onAndroidBackupResult({ requestId: '1', status: 'saved' });
+  assert.equal((await pending).status, 'saved');
+  const { window } = new JSDOM('', { url: 'http://localhost/' });
+  assert.equal(window.onAndroidBackupResult, undefined);
+  selectBackupIO(window);
+  assert.equal(window.onAndroidBackupResult, undefined);
+});
+
+const freshLocalStorage = () => new JSDOM('', { url: 'http://localhost/' }).window.localStorage;
+const safetyKeys = (localStorage) =>
+  Object.keys(localStorage)
+    .filter((key) => key.startsWith(SAFETY_COPY_KEY_PREFIX))
+    .sort();
+
+test('substituir tudo guarda cópia do estado atual antes de gravar o novo', () => {
+  const localStorage = freshLocalStorage();
+  const storage = createStorage({ backend: createLocalStorageBackend(localStorage) });
+  storage.load();
+  storage.save(fullState());
+  const before = localStorage.getItem(STORAGE_KEY);
+  const copy = storage.replaceAll(createEmptyState(), 1000);
+  assert.equal(copy, `${SAFETY_COPY_KEY_PREFIX}1000`);
+  assert.equal(localStorage.getItem(copy), before);
+  assert.deepEqual(JSON.parse(localStorage.getItem(STORAGE_KEY)), createEmptyState());
+});
+
+test('mantém só as três cópias mais recentes, também com relógio voltando', () => {
+  const localStorage = freshLocalStorage();
+  const storage = createStorage({ backend: createLocalStorageBackend(localStorage) });
+  storage.load();
+  storage.save(createEmptyState());
+  for (const stamp of [100, 200, 300, 400]) storage.replaceAll(createEmptyState(), stamp);
+  assert.deepEqual(safetyKeys(localStorage), [200, 300, 400].map((stamp) => `${SAFETY_COPY_KEY_PREFIX}${stamp}`));
+  storage.replaceAll(createEmptyState(), 50);
+  assert.deepEqual(safetyKeys(localStorage), [300, 400, 50].map((stamp) => `${SAFETY_COPY_KEY_PREFIX}${stamp}`));
+});
+
+test('sem estado atual não há cópia a guardar', () => {
+  const localStorage = freshLocalStorage();
+  const storage = createStorage({ backend: createLocalStorageBackend(localStorage) });
+  storage.load();
+  assert.equal(storage.replaceAll(createEmptyState(), 1), null);
+  assert.deepEqual(safetyKeys(localStorage), []);
+  assert.ok(localStorage.getItem(STORAGE_KEY));
+});
+
+test('substituir tudo: bloqueado sem carga válida e estado inválido não toca em nada', () => {
+  const localStorage = freshLocalStorage();
+  localStorage.setItem(STORAGE_KEY, 'lixo');
+  const blocked = createStorage({ backend: createLocalStorageBackend(localStorage) });
+  blocked.load();
+  assert.throws(() => blocked.replaceAll(createEmptyState(), 1), StorageBlockedError);
+  assert.deepEqual(safetyKeys(localStorage), []);
+
+  const clean = freshLocalStorage();
+  const storage = createStorage({ backend: createLocalStorageBackend(clean) });
+  storage.load();
+  storage.save(createEmptyState());
+  assert.throws(() => storage.replaceAll({ schemaVersion: 2 }, 1), /Estado inválido/);
+  assert.deepEqual(safetyKeys(clean), []);
+});
+
+test('ponte: cópia de segurança e falhas', () => {
+  const bridge = createFakeBridge({ content: JSON.stringify(createEmptyState()) });
+  const storage = createStorage({ backend: createBridgeBackend(bridge) });
+  storage.load();
+  assert.equal(storage.replaceAll(fullState(), 7), 'state.pre-restore.7.json');
+  assert.equal(bridge.safetyCopies.get('state.pre-restore.7.json'), JSON.stringify(createEmptyState()));
+  assert.deepEqual(JSON.parse(bridge.content), fullState());
+
+  const before = bridge.content;
+  bridge.failSaves = true;
+  assert.throws(() => storage.replaceAll(createEmptyState(), 8), StorageWriteError);
+  assert.equal(bridge.content, before);
+
+  const empty = createFakeBridge();
+  const fresh = createStorage({ backend: createBridgeBackend(empty) });
+  fresh.load();
+  assert.equal(fresh.replaceAll(createEmptyState(), 9), null);
+  assert.equal(empty.safetyCopies.size, 0);
+});
