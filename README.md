@@ -51,7 +51,51 @@ o `--licenses` não tem mais efeito nesse invólucro.
 ./gradlew :app:lintDebug
 ```
 
-O projeto não tem assinatura release (fora de escopo); o APK de debug usa a chave de debug local.
+## Versão para distribuição (release)
+
+O build release não é depurável, não é minificado e é assinado com a chave de debug local (`~/.android/debug.keystore`,
+via `signingConfig` debug). Não há keystore própria do projeto.
+
+```bash
+./gradlew :app:assembleRelease
+mkdir -p dist
+cp app/build/outputs/apk/release/app-release.apk dist/KongLift-<versionName>.apk   # dist/ fica fora do Git
+```
+
+Validação do APK gerado (build-tools 37.0.0):
+
+```bash
+BT=~/Android/Sdk/build-tools/37.0.0
+$BT/apksigner verify --print-certs dist/KongLift-<versionName>.apk   # "Verifies" e o SHA-256 do certificado abaixo
+$BT/aapt2 dump badging dist/KongLift-<versionName>.apk | grep -E "^package:|debuggable"   # sem application-debuggable
+$BT/aapt2 dump permissions dist/KongLift-<versionName>.apk          # só a linha "package:", nenhuma permissão
+sha256sum dist/KongLift-<versionName>.apk
+```
+
+Certificado esperado: `CN=Android Debug, O=Android, C=US`, SHA-256
+`0aa5a8ca632ed43a2550451feb79399413346353f2f61f32cbc53ebe36683e0d`.
+
+Para gerar versões futuras:
+1. em `app/build.gradle.kts`, incremente `versionCode` (sempre maior que o anterior; o Android recusa atualizar para um código menor)
+   e ajuste `versionName`;
+2. gere na **mesma máquina, com a mesma `~/.android/debug.keystore`**. Com outro certificado, o Android recusa a atualização
+   e a única saída é desinstalar, o que apaga os dados de treino;
+3. confira o SHA-256 do certificado com `apksigner` antes de distribuir.
+
+Riscos dessa escolha: a chave de debug não tem senha forte, é gerada automaticamente pelo SDK e não pode ser recuperada. Se ela
+for apagada ou recriada, as próximas versões não atualizam as instalações existentes. Faça um backup seguro do arquivo, fora do Git.
+O APK não serve para a Play Store, que recusa certificados de debug.
+
+## Como instalar (para quem recebe o APK)
+
+1. Copie `KongLift-<versão>.apk` para o celular (Android 8.0 ou superior).
+2. Abra o arquivo pelo gerenciador de arquivos e permita a instalação de apps desta origem, se o Android pedir.
+3. Toque em "Instalar". O app não pede nenhuma permissão e funciona sem internet.
+4. Para atualizar, instale o APK da versão nova por cima; os dados são mantidos. Não desinstale antes: desinstalar apaga o
+   plano e o histórico.
+
+Se o Android disser que o app não pode ser atualizado ou que o pacote conflita, o APK novo foi assinado com outra chave:
+não desinstale e fale com quem enviou o arquivo.
 
 ## Testes
 
@@ -78,7 +122,8 @@ $ADB push amostras/treino_readaptacao.html /sdcard/Download/   # amostra para im
 ```
 
 Em aparelhos Xiaomi/HyperOS, pode ser preciso ativar "Instalar via USB" nas opções do desenvolvedor.
-O `install -r` preserva os dados do app. Os dados ficam em `files/state.json`, que pode ser inspecionado num build de debug com:
+O `install -r` preserva os dados do app, inclusive entre debug e release (mesma chave). Os dados ficam em `files/state.json`,
+que pode ser inspecionado só num build de debug (no release, `run-as` é recusado) com:
 
 ```bash
 $ADB exec-out run-as br.app.konglift cat files/state.json
@@ -176,4 +221,4 @@ e como instante da sessão que o iniciou (`cycleStartedAt`, usado só como corte
   sem stack trace. O erro se repete a cada uso do seletor, mas não tem efeito observável: a Activity não é recriada,
   o processo é o mesmo e o resultado chega ao app. Nenhum código do app ou do androidx aparece no registro.
   A hipótese, não confirmada, é que seja código do próprio framework do fabricante.
-- **Fora de escopo:** login, nuvem, notificações, cronômetro, edição do plano, exibição das orientações textuais e assinatura release.
+- **Fora de escopo:** login, nuvem, notificações, cronômetro, edição do plano, exibição das orientações textuais e keystore de release própria.
