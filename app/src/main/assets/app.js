@@ -1,0 +1,558 @@
+import { parsePlan, PlanFormatError } from './parser.js';
+import {
+  createEmptyState,
+  replacePlan,
+  toggleExercise,
+  discardActiveSession,
+  finishActiveSession,
+  latestCompletionToday,
+} from './state.js';
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const INFO_NOTICE_MS = 6000;
+
+const longDate = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const shortDate = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+const clockTime = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+export function formatDuration(milliseconds) {
+  const totalMinutes = Math.floor(milliseconds / 60000);
+  if (totalMinutes < 1) return 'menos de 1 min';
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return hours > 0 ? `${hours} h ${String(minutes).padStart(2, '0')} min` : `${minutes} min`;
+}
+
+export function plural(count, singular, pluralForm) {
+  return `${count} ${count === 1 ? singular : pluralForm}`;
+}
+
+export function parseRoute(hash) {
+  const workoutMatch = /^#\/treino\/(\d+)$/.exec(hash);
+  if (workoutMatch) return { name: 'workout', workoutIndex: Number(workoutMatch[1]) };
+  if (hash === '#/historico') return { name: 'history' };
+  if (hash === '#/concluido') return { name: 'finished' };
+  return { name: 'home' };
+}
+
+const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+const toHex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+
+function describeError(error) {
+  if (error instanceof PlanFormatError) return error.message;
+  if (error?.name === 'QuotaExceededError') return 'Sem espaço para salvar os dados no aparelho.';
+  return 'Não foi possível salvar os dados.';
+}
+
+export function createApp({
+  window: win,
+  storage,
+  now = () => Date.now(),
+  digest = (bytes) => win.crypto.subtle.digest('SHA-256', bytes),
+}) {
+  const doc = win.document;
+  const root = doc.getElementById('app');
+  const notice = doc.getElementById('notice');
+  const fileInput = doc.getElementById('plan-file');
+  let state = null;
+  let refreshScreen = null;
+  let closeOpenDialog = null;
+  let noticeTimer = null;
+  let listenersAttached = false;
+
+  function el(tag, props = {}, ...children) {
+    const node = doc.createElement(tag);
+    for (const [name, value] of Object.entries(props)) {
+      if (value === undefined || value === null || value === false) continue;
+      if (name.startsWith('on')) node.addEventListener(name.slice(2).toLowerCase(), value);
+      else if (name === 'className') node.className = value;
+      else node.setAttribute(name, value === true ? '' : String(value));
+    }
+    node.append(...children.flat().filter((child) => child !== null && child !== undefined && child !== false));
+    return node;
+  }
+
+  function commit(nextState) {
+    storage.save(nextState);
+    state = nextState;
+  }
+
+  function hideNotice() {
+    win.clearTimeout(noticeTimer);
+    notice.hidden = true;
+    notice.replaceChildren();
+  }
+
+  function showNotice(text, kind = 'info') {
+    hideNotice();
+    notice.className = `notice notice-${kind}`;
+    notice.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    notice.append(
+      el('span', { className: 'notice-text' }, text),
+      el('button', { type: 'button', className: 'notice-close', 'aria-label': 'Fechar aviso', onClick: hideNotice }, '×'),
+    );
+    notice.hidden = false;
+    if (kind === 'info') noticeTimer = win.setTimeout(hideNotice, INFO_NOTICE_MS);
+  }
+
+  function confirmDialog({ title, message, confirmLabel, cancelLabel = 'Cancelar' }) {
+    closeOpenDialog?.(false);
+    return new Promise((resolve) => {
+      const close = (confirmed) => {
+        overlay.remove();
+        closeOpenDialog = null;
+        resolve(confirmed);
+      };
+      const confirmButton = el(
+        'button',
+        { type: 'button', className: 'btn btn-primary', 'data-action': 'confirm', onClick: () => close(true) },
+        confirmLabel,
+      );
+      const overlay = el(
+        'div',
+        { className: 'overlay', onKeydown: (event) => event.key === 'Escape' && close(false) },
+        el(
+          'div',
+          { className: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dialog-title' },
+          el('h2', { id: 'dialog-title' }, title),
+          el('p', { className: 'dialog-message' }, message),
+          el(
+            'div',
+            { className: 'dialog-actions' },
+            el(
+              'button',
+              { type: 'button', className: 'btn btn-secondary', 'data-action': 'cancel', onClick: () => close(false) },
+              cancelLabel,
+            ),
+            confirmButton,
+          ),
+        ),
+      );
+      closeOpenDialog = close;
+      doc.body.append(overlay);
+      confirmButton.focus();
+    });
+  }
+
+  const currentDepth = () => win.history.state?.depth ?? 0;
+
+  function navigate(hash, { replace = false } = {}) {
+    hideNotice();
+    if (replace) win.history.replaceState({ depth: currentDepth() }, '', hash);
+    else win.history.pushState({ depth: currentDepth() + 1 }, '', hash);
+    render();
+  }
+
+  function goBack() {
+    if (currentDepth() > 0) win.history.back();
+    else navigate('#/', { replace: true });
+  }
+
+  function normalizeHistoryStack() {
+    if (currentDepth() > 0) return;
+    let target = win.location.hash;
+    if (parseRoute(target).name === 'home' && state.activeSession) {
+      target = `#/treino/${state.activeSession.workoutIndex}`;
+    }
+    win.history.replaceState({ depth: 0 }, '', '#/');
+    if (parseRoute(target).name !== 'home') win.history.pushState({ depth: 1 }, '', target);
+  }
+
+  function render() {
+    refreshScreen = null;
+    root.replaceChildren(buildScreen(parseRoute(win.location.hash)));
+    doc.documentElement.scrollTop = 0;
+  }
+
+  function buildScreen(route) {
+    if (!state.plan) return homeScreen();
+    if (route.name === 'workout' && route.workoutIndex < state.plan.workouts.length) {
+      return workoutScreen(route.workoutIndex);
+    }
+    if (route.name === 'history') return historyScreen();
+    if (route.name === 'finished' && state.history.length > 0) return finishedScreen(state.history.at(-1));
+    return homeScreen();
+  }
+
+  function topBar(title, { showBack = false, action = null } = {}) {
+    return el(
+      'header',
+      { className: 'topbar' },
+      showBack
+        ? el('button', { type: 'button', className: 'icon-btn', 'aria-label': 'Voltar', onClick: goBack }, '‹')
+        : null,
+      el('h1', { className: 'topbar-title' }, title),
+      action,
+    );
+  }
+
+  const screen = (...children) => el('section', { className: 'screen' }, ...children);
+  const content = (...children) => el('div', { className: 'content' }, ...children);
+
+  function importButton(label, className) {
+    return el('button', { type: 'button', className, 'data-action': 'import', onClick: () => fileInput.click() }, label);
+  }
+
+  function homeScreen() {
+    if (!state.plan) {
+      return screen(
+        topBar('Meu Treino'),
+        content(
+          el(
+            'div',
+            { className: 'card empty' },
+            el('h2', {}, 'Nenhum plano carregado'),
+            el('p', { className: 'muted' }, 'Importe o arquivo HTML do seu plano de treino para começar.'),
+            importButton('Importar plano', 'btn btn-primary btn-block'),
+          ),
+        ),
+      );
+    }
+    const { plan } = state;
+    return screen(
+      topBar('Meu Treino', { action: importButton('Importar', 'btn btn-on-dark') }),
+      content(
+        el(
+          'div',
+          { className: 'plan-header' },
+          el('h2', { className: 'plan-title' }, plan.title),
+          plan.subtitle ? el('p', { className: 'muted' }, plan.subtitle) : null,
+        ),
+        el(
+          'ul',
+          { className: 'workout-list' },
+          plan.workouts.map((workout, index) => el('li', {}, workoutCard(workout, index))),
+        ),
+        el(
+          'button',
+          { type: 'button', className: 'btn btn-secondary btn-block', 'data-action': 'history', onClick: () => navigate('#/historico') },
+          `Histórico (${state.history.length})`,
+        ),
+      ),
+    );
+  }
+
+  function workoutCard(workout, index) {
+    const total = workout.exercises.length;
+    const session = state.activeSession?.workoutIndex === index ? state.activeSession : null;
+    const completedToday = latestCompletionToday(state, index, now());
+    return el(
+      'button',
+      { type: 'button', className: 'card workout-card', 'data-workout': index, onClick: () => navigate(`#/treino/${index}`) },
+      el(
+        'span',
+        { className: 'card-head' },
+        el('span', { className: 'card-title' }, workout.name),
+        workout.tag ? el('span', { className: 'tag' }, workout.tag) : null,
+      ),
+      workout.focus ? el('span', { className: 'focus' }, workout.focus) : null,
+      el('span', { className: 'meta' }, plural(total, 'exercício', 'exercícios')),
+      session || completedToday
+        ? el(
+            'span',
+            { className: 'badges' },
+            session ? el('span', { className: 'badge badge-progress' }, `Em andamento · ${session.done.length}/${total}`) : null,
+            completedToday
+              ? el('span', { className: 'badge badge-done' }, `Concluído hoje · ${completedToday.done}/${completedToday.total}`)
+              : null,
+          )
+        : null,
+    );
+  }
+
+  function workoutScreen(index) {
+    const workout = state.plan.workouts[index];
+    const total = workout.exercises.length;
+    const conflictNote = el('p', { className: 'note' });
+    const progressText = el('p', { className: 'progress-text', 'aria-live': 'polite' });
+    const progressMeter = el('progress', { className: 'progress-meter', max: total, value: 0 });
+    const finishButton = el(
+      'button',
+      { type: 'button', className: 'btn btn-primary btn-block', 'data-action': 'finish', onClick: () => onFinish(index) },
+      'Finalizar treino',
+    );
+    const checkboxes = workout.exercises.map((exercise, position) =>
+      el('input', {
+        type: 'checkbox',
+        className: 'check',
+        'data-position': position,
+        onChange: (event) => onToggle(index, position, event.currentTarget),
+      }),
+    );
+    const items = workout.exercises.map((exercise, position) =>
+      el(
+        'li',
+        { className: 'exercise' },
+        el(
+          'label',
+          { className: 'exercise-label' },
+          checkboxes[position],
+          el(
+            'span',
+            { className: 'exercise-text' },
+            el('span', { className: 'exercise-name' }, exercise.name),
+            el('span', { className: 'exercise-meta' }, `${exercise.sets} ${exercise.sets === '1' ? 'série' : 'séries'} · ${exercise.reps} reps`),
+          ),
+        ),
+      ),
+    );
+
+    function refresh() {
+      const session = state.activeSession;
+      const ownSession = session?.workoutIndex === index ? session : null;
+      const done = new Set(ownSession?.done ?? []);
+      checkboxes.forEach((checkbox, position) => {
+        checkbox.checked = done.has(position);
+        items[position].classList.toggle('done', done.has(position));
+      });
+      progressText.textContent = ownSession
+        ? `${done.size} de ${total} feitos · iniciado às ${clockTime.format(ownSession.startedAt)}`
+        : `0 de ${total} feitos`;
+      progressMeter.value = done.size;
+      finishButton.disabled = done.size === 0;
+      conflictNote.hidden = !session || Boolean(ownSession);
+      conflictNote.textContent = conflictNote.hidden
+        ? ''
+        : `“${state.plan.workouts[session.workoutIndex].name}” está em andamento. Marcar um exercício aqui vai pedir para descartá-lo.`;
+    }
+
+    refresh();
+    refreshScreen = refresh;
+    return screen(
+      topBar('Treino', { showBack: true }),
+      content(
+        el(
+          'div',
+          { className: 'workout-header' },
+          workout.tag ? el('span', { className: 'tag' }, workout.tag) : null,
+          el('h2', { className: 'workout-name' }, workout.name),
+          workout.focus ? el('p', { className: 'muted' }, workout.focus) : null,
+        ),
+        conflictNote,
+        progressText,
+        progressMeter,
+        el('ul', { className: 'exercise-list' }, items),
+      ),
+      el('footer', { className: 'action-bar' }, finishButton),
+    );
+  }
+
+  async function onToggle(workoutIndex, position, checkbox) {
+    checkbox.checked = !checkbox.checked;
+    const session = state.activeSession;
+    let baseState = state;
+    if (session && session.workoutIndex !== workoutIndex) {
+      const otherWorkout = state.plan.workouts[session.workoutIndex];
+      const confirmed = await confirmDialog({
+        title: 'Outro treino em andamento',
+        message: `“${otherWorkout.name}” está em andamento (${session.done.length}/${otherWorkout.exercises.length}). Descartar esse progresso e começar este treino?`,
+        confirmLabel: 'Descartar e começar',
+      });
+      if (!confirmed) return;
+      baseState = discardActiveSession(state);
+    }
+    try {
+      commit(toggleExercise(baseState, workoutIndex, position, now()));
+    } catch (error) {
+      showNotice(describeError(error), 'error');
+    }
+    refreshScreen?.();
+  }
+
+  async function onFinish(workoutIndex) {
+    const session = state.activeSession;
+    if (!session || session.workoutIndex !== workoutIndex || session.done.length === 0) return;
+    const total = state.plan.workouts[workoutIndex].exercises.length;
+    const missing = total - session.done.length;
+    if (missing > 0) {
+      const confirmed = await confirmDialog({
+        title: 'Finalizar treino?',
+        message: `${missing === 1 ? 'Falta 1 exercício' : `Faltam ${missing} exercícios`} de ${total}. Deseja finalizar mesmo assim?`,
+        confirmLabel: 'Finalizar',
+      });
+      if (!confirmed) return;
+    }
+    try {
+      commit(finishActiveSession(state, now()));
+    } catch (error) {
+      showNotice(describeError(error), 'error');
+      return;
+    }
+    navigate('#/concluido', { replace: true });
+  }
+
+  const fact = (label, value) => [el('dt', {}, label), el('dd', {}, value)];
+
+  function finishedScreen(entry) {
+    return screen(
+      topBar('Treino concluído', { showBack: true }),
+      content(
+        el(
+          'div',
+          { className: 'card finished' },
+          el('p', { className: 'finished-check', 'aria-hidden': 'true' }, '✓'),
+          el('h2', {}, 'Treino concluído'),
+          el('p', { className: 'finished-name' }, entry.workoutName),
+          el(
+            'dl',
+            { className: 'facts' },
+            fact('Data', capitalize(longDate.format(entry.finishedAt))),
+            fact('Duração', formatDuration(entry.finishedAt - entry.startedAt)),
+            fact('Horário', `${clockTime.format(entry.startedAt)} – ${clockTime.format(entry.finishedAt)}`),
+            fact('Exercícios', `${entry.done} de ${entry.total} feitos`),
+          ),
+        ),
+        el('button', { type: 'button', className: 'btn btn-primary btn-block', onClick: goBack }, 'Voltar ao início'),
+      ),
+    );
+  }
+
+  function historyScreen() {
+    const entries = [...state.history].reverse();
+    return screen(
+      topBar('Histórico', { showBack: true }),
+      content(
+        entries.length === 0
+          ? el('p', { className: 'card empty muted' }, 'Nenhuma sessão finalizada ainda.')
+          : el(
+              'ul',
+              { className: 'history-list' },
+              entries.map((entry) =>
+                el(
+                  'li',
+                  { className: 'card history-item' },
+                  el(
+                    'span',
+                    { className: 'history-main' },
+                    el('span', { className: 'card-title' }, entry.workoutName),
+                    el(
+                      'span',
+                      { className: 'meta' },
+                      `${shortDate.format(entry.finishedAt)} · ${clockTime.format(entry.finishedAt)} · ${formatDuration(entry.finishedAt - entry.startedAt)}`,
+                    ),
+                  ),
+                  el(
+                    'span',
+                    { className: `badge ${entry.done === entry.total ? 'badge-done' : 'badge-partial'}` },
+                    `${entry.done}/${entry.total}`,
+                  ),
+                ),
+              ),
+            ),
+      ),
+    );
+  }
+
+  function decodeUtf8(bytes) {
+    try {
+      return new win.TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      throw new PlanFormatError('O arquivo não está codificado em UTF-8.');
+    }
+  }
+
+  function confirmPlanReplacement(newPlan) {
+    const exerciseCount = newPlan.workouts.reduce((sum, workout) => sum + workout.exercises.length, 0);
+    const sessionWarning = state.activeSession ? ' O treino em andamento será descartado.' : '';
+    return confirmDialog({
+      title: 'Substituir plano?',
+      message: `O plano atual (“${state.plan.title}”) será substituído por “${newPlan.title}”, com ${plural(newPlan.workouts.length, 'treino', 'treinos')} e ${plural(exerciseCount, 'exercício', 'exercícios')}. O histórico será mantido.${sessionWarning}`,
+      confirmLabel: 'Substituir plano',
+    });
+  }
+
+  async function importFile(file) {
+    hideNotice();
+    let plan;
+    try {
+      if (file.size > MAX_FILE_BYTES) throw new PlanFormatError('Arquivo maior que 2 MB.');
+      const bytes = await file.arrayBuffer();
+      const hash = toHex(await digest(bytes));
+      if (state.plan?.hash === hash) {
+        showNotice('Este plano já está carregado. Nada foi alterado.');
+        return;
+      }
+      plan = parsePlan(decodeUtf8(bytes), win.DOMParser);
+      if (state.plan && !(await confirmPlanReplacement(plan))) return;
+      commit(replacePlan(state, plan, hash, now()));
+    } catch (error) {
+      showNotice(`Não foi possível importar o arquivo. ${describeError(error)} Nenhum dado foi alterado.`, 'error');
+      return;
+    }
+    navigate('#/', { replace: true });
+    const exerciseCount = plan.workouts.reduce((sum, workout) => sum + workout.exercises.length, 0);
+    showNotice(
+      `Plano “${plan.title}” carregado: ${plural(plan.workouts.length, 'treino', 'treinos')}, ${plural(exerciseCount, 'exercício', 'exercícios')}.`,
+    );
+  }
+
+  function attachListeners() {
+    if (listenersAttached) return;
+    listenersAttached = true;
+    fileInput.addEventListener('change', () => {
+      const [file] = fileInput.files ?? [];
+      fileInput.value = '';
+      if (file) importFile(file);
+    });
+    win.addEventListener('popstate', () => {
+      closeOpenDialog?.(false);
+      hideNotice();
+      render();
+    });
+  }
+
+  function enterApp(initialState) {
+    state = initialState;
+    attachListeners();
+    normalizeHistoryStack();
+    render();
+  }
+
+  function corruptedScreen({ reason, raw }) {
+    const rawView = el('textarea', { className: 'raw', readonly: true, rows: 8, 'aria-label': 'Dados salvos, sem alteração' });
+    rawView.value = raw;
+    return screen(
+      topBar('Meu Treino'),
+      content(
+        el(
+          'div',
+          { className: 'card error-card', role: 'alert' },
+          el('h2', {}, 'Não foi possível carregar seus dados'),
+          el('p', {}, `Motivo: ${reason}.`),
+          el('p', {}, 'Os dados salvos foram preservados sem alteração e nada será gravado enquanto este problema existir.'),
+          rawView,
+          el(
+            'button',
+            { type: 'button', className: 'btn btn-danger btn-block', 'data-action': 'archive', onClick: onArchiveCorrupted },
+            'Guardar cópia e recomeçar',
+          ),
+        ),
+      ),
+    );
+  }
+
+  async function onArchiveCorrupted() {
+    const confirmed = await confirmDialog({
+      title: 'Recomeçar do zero?',
+      message: 'Os dados atuais serão guardados como cópia de segurança neste aparelho e o app recomeçará sem plano e sem histórico.',
+      confirmLabel: 'Guardar cópia e recomeçar',
+    });
+    if (!confirmed) return;
+    storage.archiveCorrupted(now());
+    enterApp(createEmptyState());
+    showNotice('Cópia de segurança guardada. Importe seu plano para recomeçar.');
+  }
+
+  function start() {
+    const loaded = storage.load();
+    if (loaded.status === 'corrupted') {
+      root.replaceChildren(corruptedScreen(loaded));
+      return loaded;
+    }
+    enterApp(loaded.status === 'ok' ? loaded.state : createEmptyState());
+    return loaded;
+  }
+
+  return { start, importFile };
+}

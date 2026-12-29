@@ -1,0 +1,80 @@
+import { readFileSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
+import { JSDOM } from 'jsdom';
+import { createApp } from '../app/src/main/assets/app.js';
+import { createStorage, STORAGE_KEY } from '../app/src/main/assets/storage.js';
+
+export const ASSETS_DIR = new URL('../app/src/main/assets/', import.meta.url);
+export const SAMPLE_URL = new URL('../amostras/treino_readaptacao.html', import.meta.url);
+export const HOSTILE_URL = new URL('./fixtures/conteudo_hostil.html', import.meta.url);
+
+export const readSample = () => readFileSync(SAMPLE_URL, 'utf8');
+export const readHostile = () => readFileSync(HOSTILE_URL, 'utf8');
+
+export function createWindow() {
+  const indexHtml = readFileSync(new URL('index.html', ASSETS_DIR), 'utf8');
+  return new JSDOM(indexHtml, { url: 'http://localhost/', runScripts: 'dangerously' }).window;
+}
+
+export function createClock(start = new Date(2026, 11, 29, 8, 0, 0).getTime()) {
+  return {
+    current: start,
+    now() {
+      return this.current;
+    },
+    advanceMinutes(minutes) {
+      this.current += minutes * 60000;
+    },
+  };
+}
+
+export function bootApp({ raw = null, clock = createClock(), wrapStorage = (storage) => storage } = {}) {
+  const window = createWindow();
+  if (raw !== null) window.localStorage.setItem(STORAGE_KEY, raw);
+  const storage = wrapStorage(createStorage({ backend: window.localStorage }));
+  const app = createApp({
+    window,
+    storage,
+    now: () => clock.now(),
+    digest: (bytes) => webcrypto.subtle.digest('SHA-256', bytes),
+  });
+  const loaded = app.start();
+  return { window, document: window.document, app, clock, loaded, rawState: () => window.localStorage.getItem(STORAGE_KEY) };
+}
+
+export function selectFile(window, content, name = 'plano.html') {
+  const file = new window.File([content], name, { type: 'text/html' });
+  const input = window.document.getElementById('plan-file');
+  Object.defineProperty(input, 'files', { value: [file], configurable: true });
+  input.dispatchEvent(new window.Event('change'));
+}
+
+export async function waitFor(predicate, { timeout = 2000, message = 'condição não atendida' } = {}) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const value = predicate();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`Tempo esgotado: ${message}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+export async function answerDialog(document, action) {
+  const button = await waitFor(() => document.querySelector(`.overlay [data-action="${action}"]`), {
+    message: 'diálogo de confirmação não apareceu',
+  });
+  const message = document.querySelector('.overlay .dialog-message').textContent;
+  button.click();
+  return message;
+}
+
+export const noticeText = (document) => document.getElementById('notice').textContent;
+
+export const cardFor = (document, index) => document.querySelector(`.workout-card[data-workout="${index}"]`);
+
+export const checkboxes = (document) => [...document.querySelectorAll('.exercise-list input[type="checkbox"]')];
+
+export async function importAndWait(window, content) {
+  selectFile(window, content);
+  await waitFor(() => !window.document.getElementById('notice').hidden, { message: 'aviso de importação não apareceu' });
+}
