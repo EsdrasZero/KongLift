@@ -42,6 +42,7 @@ const toHex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toStrin
 function describeError(error) {
   if (error instanceof PlanFormatError) return error.message;
   if (error?.name === 'QuotaExceededError') return 'Sem espaço para salvar os dados no aparelho.';
+  if (error?.name === 'StorageWriteError') return error.message;
   return 'Não foi possível salvar os dados.';
 }
 
@@ -539,7 +540,12 @@ export function createApp({
       confirmLabel: 'Guardar cópia e recomeçar',
     });
     if (!confirmed) return;
-    storage.archiveCorrupted(now());
+    try {
+      storage.archiveCorrupted(now());
+    } catch (error) {
+      showNotice(describeError(error), 'error');
+      return;
+    }
     enterApp(createEmptyState());
     showNotice('Cópia de segurança guardada. Importe seu plano para recomeçar.');
   }
@@ -554,5 +560,17 @@ export function createApp({
     return loaded;
   }
 
-  return { start, importFile };
+  function handleBack() {
+    if (closeOpenDialog) {
+      closeOpenDialog(false);
+      return true;
+    }
+    if (currentDepth() > 0) {
+      win.history.back();
+      return true;
+    }
+    return false;
+  }
+
+  return { start, importFile, handleBack };
 }

@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import { JSDOM } from 'jsdom';
 import { createApp } from '../app/src/main/assets/app.js';
-import { createStorage, STORAGE_KEY } from '../app/src/main/assets/storage.js';
+import {
+  createStorage,
+  createLocalStorageBackend,
+  createBridgeBackend,
+  STORAGE_KEY,
+} from '../app/src/main/assets/storage.js';
 
 export const ASSETS_DIR = new URL('../app/src/main/assets/', import.meta.url);
 export const SAMPLE_URL = new URL('../amostras/treino_readaptacao.html', import.meta.url);
@@ -28,10 +33,36 @@ export function createClock(start = new Date(2026, 11, 29, 8, 0, 0).getTime()) {
   };
 }
 
-export function bootApp({ raw = null, clock = createClock(), wrapStorage = (storage) => storage } = {}) {
+export function createFakeBridge({ content = null, failSaves = false, failLoad = false } = {}) {
+  return {
+    content,
+    failSaves,
+    failLoad,
+    backups: new Map(),
+    load() {
+      if (this.failLoad) return JSON.stringify({ error: 'IOException' });
+      return JSON.stringify(this.content === null ? { found: false } : { found: true, content: this.content });
+    },
+    save(raw) {
+      if (this.failSaves) return false;
+      this.content = raw;
+      return true;
+    },
+    archiveCorrupted(timestamp) {
+      if (this.failSaves) return null;
+      const name = `state.backup.${timestamp}.json`;
+      if (this.content !== null) this.backups.set(name, this.content);
+      this.content = null;
+      return name;
+    },
+  };
+}
+
+export function bootApp({ raw = null, clock = createClock(), wrapStorage = (storage) => storage, bridge = null } = {}) {
   const window = createWindow();
-  if (raw !== null) window.localStorage.setItem(STORAGE_KEY, raw);
-  const storage = wrapStorage(createStorage({ backend: window.localStorage }));
+  if (raw !== null && !bridge) window.localStorage.setItem(STORAGE_KEY, raw);
+  const backend = bridge ? createBridgeBackend(bridge) : createLocalStorageBackend(window.localStorage);
+  const storage = wrapStorage(createStorage({ backend }));
   const app = createApp({
     window,
     storage,
@@ -39,7 +70,14 @@ export function bootApp({ raw = null, clock = createClock(), wrapStorage = (stor
     digest: (bytes) => webcrypto.subtle.digest('SHA-256', bytes),
   });
   const loaded = app.start();
-  return { window, document: window.document, app, clock, loaded, rawState: () => window.localStorage.getItem(STORAGE_KEY) };
+  return {
+    window,
+    document: window.document,
+    app,
+    clock,
+    loaded,
+    rawState: () => (bridge ? bridge.content : window.localStorage.getItem(STORAGE_KEY)),
+  };
 }
 
 export function selectFile(window, content, name = 'plano.html') {

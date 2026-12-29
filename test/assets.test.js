@@ -19,8 +19,8 @@ test('nenhum asset injeta HTML ou avalia código dinamicamente', () => {
   for (const { name, source } of scripts) assert.doesNotMatch(source, forbidden, name);
 });
 
-test('somente storage.js acessa localStorage', () => {
-  const offenders = scripts.filter(({ name, source }) => name !== 'storage.js' && /localStorage/.test(source));
+test('somente storage.js acessa localStorage e a ponte AndroidStorage', () => {
+  const offenders = scripts.filter(({ name, source }) => name !== 'storage.js' && /localStorage|AndroidStorage/.test(source));
   assert.deepEqual(offenders.map(({ name }) => name), []);
 });
 

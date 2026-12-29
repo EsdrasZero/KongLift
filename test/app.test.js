@@ -14,6 +14,7 @@ import {
   cardFor,
   checkboxes,
   importAndWait,
+  createFakeBridge,
 } from './helpers.js';
 
 const finishButton = (document) => document.querySelector('[data-action="finish"]');
@@ -364,4 +365,95 @@ test('formatação de duração', () => {
   assert.equal(formatDuration(30000), 'menos de 1 min');
   assert.equal(formatDuration(42 * 60000), '42 min');
   assert.equal(formatDuration(65 * 60000), '1 h 05 min');
+});
+
+test('ponte Android: marcações vão para o arquivo e o app é recriado a partir dele', async () => {
+  const bridge = createFakeBridge();
+  const clock = createClock();
+  const first = bootApp({ bridge, clock });
+  await importAndWait(first.window, readSample());
+  cardFor(first.document, 3).click();
+  markPositions(first.document, [1, 6]);
+  assert.deepEqual(JSON.parse(bridge.content).activeSession.done, [1, 6]);
+  assert.equal(first.window.localStorage.length, 0);
+  first.window.close();
+
+  const second = bootApp({ bridge, clock });
+  assert.equal(second.window.location.hash, '#/treino/3');
+  assert.deepEqual(checkedStates(second.document), [false, true, false, false, false, false, true]);
+  second.window.close();
+});
+
+test('ponte Android: save false não altera tela nem estado e mostra erro', async () => {
+  const bridge = createFakeBridge();
+  const env = await bootWithSample({ bridge });
+  cardFor(env.document, 0).click();
+  const before = bridge.content;
+  bridge.failSaves = true;
+  checkboxes(env.document)[0].click();
+  assert.equal(checkedStates(env.document)[0], false);
+  assert.match(env.document.querySelector('.progress-text').textContent, /^0 de 7 feitos/);
+  assert.match(noticeText(env.document), /Não foi possível gravar os dados no aparelho\./);
+  assert.equal(bridge.content, before);
+  env.window.close();
+});
+
+test('ponte Android: falha de leitura impede o início sem gravar nada', () => {
+  const bridge = createFakeBridge({ content: 'dado existente', failLoad: true });
+  assert.throws(() => bootApp({ bridge }), { name: 'StorageUnavailableError' });
+  assert.equal(bridge.content, 'dado existente');
+});
+
+test('voltar do sistema: com diálogo aberto fecha só o diálogo e permanece na tela', async () => {
+  const env = await bootWithSample();
+  cardFor(env.document, 0).click();
+  markPositions(env.document, [0]);
+  finishButton(env.document).click();
+  await waitFor(() => env.document.querySelector('.overlay'));
+  assert.equal(env.app.handleBack(), true);
+  assert.equal(env.document.querySelector('.overlay'), null);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(env.window.location.hash, '#/treino/0');
+  assert.deepEqual(persisted(env).history, []);
+  assert.deepEqual(persisted(env).activeSession.done, [0]);
+  env.window.close();
+});
+
+test('voltar do sistema: navega entre telas e só libera a saída na tela inicial', async () => {
+  const env = await bootWithSample();
+  cardFor(env.document, 1).click();
+  assert.equal(env.app.handleBack(), true);
+  await waitFor(() => env.window.location.hash === '#/');
+  env.document.querySelector('[data-action="history"]').click();
+  assert.equal(env.app.handleBack(), true);
+  await waitFor(() => env.window.location.hash === '#/');
+  assert.equal(env.app.handleBack(), false);
+  assert.equal(env.window.location.hash, '#/');
+  env.window.close();
+});
+
+test('voltar do sistema: após retomada, primeiro volta ao início e depois sai', async () => {
+  const first = await bootWithSample();
+  cardFor(first.document, 2).click();
+  markPositions(first.document, [0]);
+  const raw = first.rawState();
+  first.window.close();
+  const second = bootApp({ raw });
+  assert.equal(second.window.location.hash, '#/treino/2');
+  assert.equal(second.app.handleBack(), true);
+  await waitFor(() => second.window.location.hash === '#/');
+  assert.equal(second.app.handleBack(), false);
+  second.window.close();
+});
+
+test('voltar do sistema: na tela de erro de dados, diálogo fecha e depois sai', async () => {
+  const env = bootApp({ raw: '{quebrado' });
+  env.document.querySelector('[data-action="archive"]').click();
+  await waitFor(() => env.document.querySelector('.overlay'));
+  assert.equal(env.app.handleBack(), true);
+  assert.equal(env.document.querySelector('.overlay'), null);
+  assert.ok(env.document.querySelector('.error-card'));
+  assert.equal(env.app.handleBack(), false);
+  assert.equal(env.rawState(), '{quebrado');
+  env.window.close();
 });

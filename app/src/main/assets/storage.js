@@ -10,7 +10,72 @@ export class StorageBlockedError extends Error {
   }
 }
 
-export function createStorage({ backend = globalThis.localStorage, key = STORAGE_KEY } = {}) {
+export class StorageWriteError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'StorageWriteError';
+  }
+}
+
+export class StorageUnavailableError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'StorageUnavailableError';
+  }
+}
+
+export function createLocalStorageBackend(storage, key = STORAGE_KEY) {
+  return {
+    read: () => storage.getItem(key),
+    write: (raw) => storage.setItem(key, raw),
+    archive(timestamp) {
+      const raw = storage.getItem(key);
+      const backupKey = `${BACKUP_KEY_PREFIX}${timestamp}`;
+      if (raw !== null) storage.setItem(backupKey, raw);
+      storage.removeItem(key);
+      return backupKey;
+    },
+  };
+}
+
+export function createBridgeBackend(bridge) {
+  return {
+    read() {
+      let envelope;
+      try {
+        envelope = JSON.parse(bridge.load());
+      } catch {
+        envelope = null;
+      }
+      if (!envelope || envelope.error !== undefined || typeof envelope.found !== 'boolean') {
+        throw new StorageUnavailableError('Não foi possível ler os dados salvos no aparelho.');
+      }
+      if (!envelope.found) return null;
+      if (typeof envelope.content !== 'string') {
+        throw new StorageUnavailableError('Não foi possível ler os dados salvos no aparelho.');
+      }
+      return envelope.content;
+    },
+    write(raw) {
+      if (bridge.save(raw) !== true) throw new StorageWriteError('Não foi possível gravar os dados no aparelho.');
+    },
+    archive(timestamp) {
+      const backupName = bridge.archiveCorrupted(String(timestamp));
+      if (typeof backupName !== 'string' || backupName.length === 0) {
+        throw new StorageWriteError('Não foi possível guardar a cópia de segurança no aparelho.');
+      }
+      return backupName;
+    },
+  };
+}
+
+export function selectBackend(scope = globalThis) {
+  return scope.AndroidStorage
+    ? createBridgeBackend(scope.AndroidStorage)
+    : createLocalStorageBackend(scope.localStorage);
+}
+
+export function createStorage({ backend = selectBackend() } = {}) {
   let writable = false;
 
   function corrupted(reason, raw) {
@@ -19,7 +84,8 @@ export function createStorage({ backend = globalThis.localStorage, key = STORAGE
   }
 
   function load() {
-    const raw = backend.getItem(key);
+    writable = false;
+    const raw = backend.read();
     if (raw === null) {
       writable = true;
       return { status: 'empty' };
@@ -42,16 +108,13 @@ export function createStorage({ backend = globalThis.localStorage, key = STORAGE
     }
     const problem = findSchemaProblem(state);
     if (problem) throw new Error(`Estado inválido não foi gravado: ${problem}.`);
-    backend.setItem(key, JSON.stringify(state));
+    backend.write(JSON.stringify(state));
   }
 
   function archiveCorrupted(timestamp) {
-    const raw = backend.getItem(key);
-    const backupKey = `${BACKUP_KEY_PREFIX}${timestamp}`;
-    if (raw !== null) backend.setItem(backupKey, raw);
-    backend.removeItem(key);
+    const backupName = backend.archive(timestamp);
     writable = true;
-    return backupKey;
+    return backupName;
   }
 
   return { load, save, archiveCorrupted };
