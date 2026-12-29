@@ -22,4 +22,19 @@ class StorageEnvelopeTest {
     fun `falha de leitura`() {
         assertEquals("""{"error":"IOException"}""", StorageEnvelope.encode(LoadResult.Failed("IOException")))
     }
+
+    @Test
+    fun `cópia de segurança ausente, encontrada e com falha`() {
+        assertEquals("""{"found":false}""", StorageEnvelope.encode(SafetyCopyResult.Missing))
+        assertEquals(
+            """{"found":true,"name":"state.pre-restore.12.json","timestamp":12,"content":"{\"a\":1}"}""",
+            StorageEnvelope.encode(SafetyCopyResult.Found("state.pre-restore.12.json", 12, """{"a":1}""")),
+        )
+        assertEquals("""{"error":"IOException"}""", StorageEnvelope.encode(SafetyCopyResult.Failed("IOException")))
+    }
+
+    @Test
+    fun `separadores de linha Unicode são escapados para uso em script`() {
+        assertEquals("\"a\\u2028b\\u2029c\"", StorageEnvelope.quote("a\u2028b\u2029c"))
+    }
 }

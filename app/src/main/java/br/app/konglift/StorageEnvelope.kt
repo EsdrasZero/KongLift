@@ -8,6 +8,14 @@ object StorageEnvelope {
             is LoadResult.Failed -> """{"error":${quote(result.reason)}}"""
         }
 
+    fun encode(result: SafetyCopyResult): String =
+        when (result) {
+            SafetyCopyResult.Missing -> """{"found":false}"""
+            is SafetyCopyResult.Found ->
+                """{"found":true,"name":${quote(result.name)},"timestamp":${result.timestamp},"content":${quote(result.content)}}"""
+            is SafetyCopyResult.Failed -> """{"error":${quote(result.reason)}}"""
+        }
+
     internal fun quote(text: String): String =
         buildString(text.length + 2) {
             append('"')
@@ -15,7 +23,8 @@ object StorageEnvelope {
                 when {
                     char == '"' -> append("\\\"")
                     char == '\\' -> append("\\\\")
-                    char < ' ' -> append("\\u").append(char.code.toString(16).padStart(4, '0'))
+                    char < ' ' || char == '\u2028' || char == '\u2029' ->
+                        append("\\u").append(char.code.toString(16).padStart(4, '0'))
                     else -> append(char)
                 }
             }

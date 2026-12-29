@@ -198,10 +198,16 @@ test('navegador: exporta por download com blob JSON e libera a URL', async () =>
   assert.deepEqual(revoked, ['blob:http://localhost/1']);
 });
 
+const result = (status, extra = {}) => ({ status, name: null, reason: null, emptyFileRemoved: null, existingFileKept: false, ...extra });
+
 function fakeExportBridge(scope) {
   return {
     calls: [],
+    readyCalls: 0,
     accept: true,
+    ready() {
+      this.readyCalls += 1;
+    },
     exportBackup(requestId, name, content) {
       this.calls.push({ requestId, name, content });
       return this.accept;
@@ -221,11 +227,14 @@ test('ponte: resultado salvo, cancelado e erro chegam ao JS pelo identificador d
   assert.deepEqual(bridge.calls.map(({ requestId, name, content }) => [requestId, name, content]), [['1', 'a.json', 'A'], ['2', 'b.json', 'B']]);
   bridge.answer({ requestId: '2', status: 'cancelled' });
   bridge.answer({ requestId: '1', status: 'saved', name: 'meu-backup.json' });
-  assert.deepEqual(await first, { status: 'saved', name: 'meu-backup.json' });
-  assert.deepEqual(await second, { status: 'cancelled', name: null });
+  assert.deepEqual(await first, result('saved', { name: 'meu-backup.json' }));
+  assert.deepEqual(await second, result('cancelled'));
   const third = io.exportBackup('c.json', 'C');
-  bridge.answer({ requestId: '3', status: 'error' });
-  assert.deepEqual(await third, { status: 'error', name: null });
+  bridge.answer({ requestId: '3', status: 'error', reason: 'write-failed', name: 'c.json', emptyFileRemoved: false });
+  assert.deepEqual(await third, result('error', { reason: 'write-failed', name: 'c.json', emptyFileRemoved: false }));
+  const fourth = io.exportBackup('d.json', 'D');
+  bridge.answer({ requestId: '4', status: 'error', reason: 'write-failed', name: 'd.json', emptyFileRemoved: null, existingFileKept: true });
+  assert.deepEqual(await fourth, result('error', { reason: 'write-failed', name: 'd.json', existingFileKept: true }));
 });
 
 test('ponte: recusa, exceção, status desconhecido e resposta sem requisição pendente', async () => {
@@ -233,17 +242,33 @@ test('ponte: recusa, exceção, status desconhecido e resposta sem requisição 
   const bridge = fakeExportBridge(scope);
   const io = createBridgeBackupIO(bridge, scope);
   bridge.accept = false;
-  assert.deepEqual(await io.exportBackup('a.json', 'A'), { status: 'error', name: null });
+  assert.deepEqual(await io.exportBackup('a.json', 'A'), result('error'));
   bridge.exportBackup = () => {
     throw new Error('ponte indisponível');
   };
-  assert.deepEqual(await io.exportBackup('b.json', 'B'), { status: 'error', name: null });
+  assert.deepEqual(await io.exportBackup('b.json', 'B'), result('error'));
   bridge.exportBackup = () => true;
   const pending = io.exportBackup('c.json', 'C');
   bridge.answer({ requestId: '99', status: 'saved' });
   bridge.answer(null);
   bridge.answer({ requestId: '3', status: 'talvez' });
-  assert.deepEqual(await pending, { status: 'error', name: null });
+  assert.deepEqual(await pending, result('error'));
+});
+
+test('ponte: resultado sem requisição vai para o tratador registrado, que sinaliza ready à ponte', () => {
+  const scope = {};
+  const bridge = fakeExportBridge(scope);
+  const io = createBridgeBackupIO(bridge, scope);
+  bridge.answer({ requestId: null, status: 'error', reason: 'interrupted', name: 'x.json', emptyFileRemoved: true });
+  const received = [];
+  io.onUnrequestedResult((value) => received.push(value));
+  assert.equal(bridge.readyCalls, 1);
+  bridge.answer({ requestId: null, status: 'error', reason: 'interrupted', name: 'x.json', emptyFileRemoved: true });
+  assert.deepEqual(received, [result('error', { reason: 'interrupted', name: 'x.json', emptyFileRemoved: true })]);
+  bridge.ready = () => {
+    throw new Error('ponte antiga');
+  };
+  assert.doesNotThrow(() => io.onUnrequestedResult(() => {}));
 });
 
 test('seleção do adaptador de exportação: ponte quando window.AndroidBackup existe', async () => {

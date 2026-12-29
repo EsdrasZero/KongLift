@@ -16,11 +16,20 @@ private const val TEMP_SUFFIX = ".tmp"
 private const val BACKUP_PREFIX = "state.backup."
 private const val BACKUP_SUFFIX = ".json"
 private val TIMESTAMP_PATTERN = Regex("^[0-9]{1,20}$")
+private const val SAFETY_PREFIX = "state.pre-restore."
+private val SAFETY_NAME_PATTERN = Regex("^state\\.pre-restore\\.([0-9]{1,18})\\.json$")
+const val SAFETY_COPIES_KEPT = 3
 
 sealed interface LoadResult {
     data object Missing : LoadResult
     data class Found(val content: String) : LoadResult
     data class Failed(val reason: String) : LoadResult
+}
+
+sealed interface SafetyCopyResult {
+    data object Missing : SafetyCopyResult
+    data class Found(val name: String, val timestamp: Long, val content: String) : SafetyCopyResult
+    data class Failed(val reason: String) : SafetyCopyResult
 }
 
 fun interface BytesWriter {
@@ -73,6 +82,59 @@ class FileStateStore(
         } catch (error: IOException) {
             null
         }
+    }
+
+    @Synchronized
+    fun saveSafetyCopy(timestamp: String): String? {
+        if (!TIMESTAMP_PATTERN.matches(timestamp)) return null
+        val requested = timestamp.toLongOrNull() ?: return null
+        return try {
+            if (!stateFile.exists()) return ""
+            val newest = safetyStampsNewestFirst()?.firstOrNull()
+            val stamp = if (newest == null) requested else maxOf(requested, newest + 1)
+            val copyFile = safetyFile(stamp)
+            if (writeAtomically(copyFile, stateFile.readBytes())) copyFile.name else null
+        } catch (error: IOException) {
+            null
+        }
+    }
+
+    @Synchronized
+    fun discardSafetyCopy(name: String): Boolean {
+        if (!SAFETY_NAME_PATTERN.matches(name)) return false
+        val copyFile = File(directory, name)
+        val removed = !copyFile.exists() || copyFile.delete()
+        syncDirectory()
+        return removed
+    }
+
+    @Synchronized
+    fun pruneSafetyCopies(): Boolean {
+        val stamps = safetyStampsNewestFirst() ?: return false
+        val removed = stamps.drop(SAFETY_COPIES_KEPT).map { safetyFile(it).delete() }.all { it }
+        syncDirectory()
+        return removed
+    }
+
+    @Synchronized
+    fun loadLatestSafetyCopy(): SafetyCopyResult {
+        if (!directory.exists()) return SafetyCopyResult.Missing
+        val newest = (safetyStampsNewestFirst() ?: return SafetyCopyResult.Failed("IOException")).firstOrNull()
+            ?: return SafetyCopyResult.Missing
+        val copyFile = safetyFile(newest)
+        return try {
+            SafetyCopyResult.Found(copyFile.name, newest, copyFile.readText(Charsets.UTF_8))
+        } catch (error: IOException) {
+            SafetyCopyResult.Failed(error.javaClass.simpleName)
+        }
+    }
+
+    private fun safetyFile(stamp: Long) = File(directory, "$SAFETY_PREFIX$stamp$BACKUP_SUFFIX")
+
+    private fun safetyStampsNewestFirst(): List<Long>? {
+        if (!directory.exists()) return emptyList()
+        val names = directory.list() ?: return null
+        return names.mapNotNull { SAFETY_NAME_PATTERN.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() }.sortedDescending()
     }
 
     private fun writeAtomically(target: File, bytes: ByteArray): Boolean {

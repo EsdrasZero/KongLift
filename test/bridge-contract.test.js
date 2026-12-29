@@ -1,0 +1,49 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const kotlin = (name) => readFileSync(new URL(`../app/src/main/java/br/app/konglift/${name}`, import.meta.url), 'utf8');
+const asset = (name) => readFileSync(new URL(`../app/src/main/assets/${name}`, import.meta.url), 'utf8');
+
+const exposed = (source) => [...source.matchAll(/@JavascriptInterface\s+fun (\w+)/g)].map((match) => match[1]).sort();
+const jsName = (source) => /const val JS_NAME = "(\w+)"/.exec(source)[1];
+const calledOnBridge = (source) => [...new Set([...source.matchAll(/\bbridge\.(\w+)\(/g)].map((match) => match[1]))].sort();
+
+test('ponte de armazenamento: nome e métodos do Kotlin conferem com o storage.js', () => {
+  const bridge = kotlin('AndroidStorageBridge.kt');
+  assert.equal(jsName(bridge), 'AndroidStorage');
+  assert.match(asset('storage.js'), /scope\.AndroidStorage/);
+  assert.deepEqual(calledOnBridge(asset('storage.js')), exposed(bridge));
+});
+
+test('ponte de backup: nome, métodos e callback do Kotlin conferem com o backup.js', () => {
+  const bridge = kotlin('AndroidBackupBridge.kt');
+  assert.equal(jsName(bridge), 'AndroidBackup');
+  assert.match(asset('backup.js'), /scope\.AndroidBackup/);
+  assert.deepEqual(calledOnBridge(asset('backup.js')), exposed(bridge));
+  assert.match(kotlin('BackupExport.kt'), /window\.onAndroidBackupResult\(\$payload\)/);
+  assert.match(asset('backup.js'), /scope\.onAndroidBackupResult = /);
+});
+
+test('limites e tipo do backup são os mesmos no JS e no Kotlin', () => {
+  const native = kotlin('BackupExport.kt');
+  assert.match(native, /const val MAX_BACKUP_BYTES = 2 \* 1024 \* 1024/);
+  assert.match(asset('backup.js'), /export const MAX_BACKUP_BYTES = 2 \* 1024 \* 1024;/);
+  assert.match(native, /const val BACKUP_MIME_TYPE = "application\/json"/);
+  assert.match(asset('backup.js'), /export const BACKUP_MIME_TYPE = 'application\/json';/);
+  for (const reason of ['interrupted']) {
+    assert.match(native, new RegExp(`= "${reason}"`));
+    assert.match(asset('app.js'), new RegExp(`'${reason}'`));
+  }
+});
+
+test('exportação nativa abre o documento em modo "wt"', () => {
+  assert.match(kotlin('ContentResolverDocuments.kt'), /const val TRUNCATE_WRITE_MODE = "wt"/);
+  assert.match(kotlin('ContentResolverDocuments.kt'), /openOutputStream\(document, TRUNCATE_WRITE_MODE\)/);
+});
+
+test('manifesto continua sem permissões de uso', () => {
+  const manifest = readFileSync(new URL('../app/src/main/AndroidManifest.xml', import.meta.url), 'utf8');
+  const declared = [...manifest.matchAll(/<uses-permission[\s\S]*?\/>/g)].map((match) => match[0]);
+  assert.ok(declared.every((entry) => /tools:node="remove"/.test(entry)), declared.join('\n'));
+});

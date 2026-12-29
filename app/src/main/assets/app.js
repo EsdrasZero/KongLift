@@ -679,6 +679,24 @@ export function createApp({
     );
   }
 
+  const quotedName = (result) => (result.name ? ` “${result.name}”` : '');
+
+  function leftoverWarning(result) {
+    if (result.existingFileKept) {
+      return ` O arquivo${quotedName(result)} já tinha conteúdo ou seu tamanho não pôde ser confirmado, por isso não foi apagado: ele pode estar incompleto. Exporte de novo antes de confiar nele.`;
+    }
+    if (result.emptyFileRemoved !== false) return '';
+    return ` O arquivo vazio${quotedName(result)} pode ter ficado na pasta escolhida: apague-o manualmente.`;
+  }
+
+  function onUnrequestedExportResult(result) {
+    if (result.status !== 'error' || result.reason !== 'interrupted') return;
+    let detail = leftoverWarning(result);
+    if (result.existingFileKept) detail = ` O arquivo${quotedName(result)} já existia e não foi alterado pelo app.`;
+    else if (result.emptyFileRemoved === true) detail = ' O arquivo vazio foi apagado.';
+    showNotice(`A exportação anterior foi interrompida antes de o backup ser gravado.${detail} Exporte o backup de novo.`, 'error');
+  }
+
   async function onExportBackup() {
     if (backupBusy || !hasBackupContent(state)) return;
     backupBusy = true;
@@ -690,7 +708,7 @@ export function createApp({
       if (result.status === 'saved') showNotice(`Backup salvo${result.name ? `: ${result.name}` : ''}.`);
       else if (result.status === 'downloaded') showNotice(`Download do backup iniciado: ${result.name}.`);
       else if (result.status === 'cancelled') showNotice('Exportação cancelada. Nenhum arquivo foi gravado.');
-      else showNotice('Não foi possível gravar o arquivo de backup.', 'error');
+      else showNotice(`Não foi possível gravar o arquivo de backup.${leftoverWarning(result)}`, 'error');
     } catch (error) {
       showNotice(`Não foi possível exportar o backup. ${describeError(error)}`, 'error');
     } finally {
@@ -911,6 +929,7 @@ export function createApp({
   }
 
   function start() {
+    backupIO.onUnrequestedResult?.(onUnrequestedExportResult);
     const loaded = storage.load();
     if (loaded.status === 'corrupted') {
       root.replaceChildren(corruptedScreen(loaded));

@@ -129,20 +129,43 @@ export function createBrowserBackupIO(win) {
 
 const RESULT_STATUSES = new Set(['saved', 'cancelled', 'error']);
 
+function normalizeResult(result) {
+  if (!RESULT_STATUSES.has(result.status)) {
+    return { status: 'error', name: null, reason: null, emptyFileRemoved: null, existingFileKept: false };
+  }
+  return {
+    status: result.status,
+    name: typeof result.name === 'string' ? result.name : null,
+    reason: typeof result.reason === 'string' ? result.reason : null,
+    emptyFileRemoved: typeof result.emptyFileRemoved === 'boolean' ? result.emptyFileRemoved : null,
+    existingFileKept: result.existingFileKept === true,
+  };
+}
+
 export function createBridgeBackupIO(bridge, scope) {
   const pending = new Map();
   let sequence = 0;
+  let unrequestedHandler = null;
   scope.onAndroidBackupResult = (result) => {
-    const resolve = isObject(result) ? pending.get(result.requestId) : undefined;
+    if (!isObject(result)) return;
+    if (result.requestId === null) {
+      unrequestedHandler?.(normalizeResult(result));
+      return;
+    }
+    const resolve = pending.get(result.requestId);
     if (!resolve) return;
     pending.delete(result.requestId);
-    resolve(
-      RESULT_STATUSES.has(result.status)
-        ? { status: result.status, name: typeof result.name === 'string' ? result.name : null }
-        : { status: 'error', name: null },
-    );
+    resolve(normalizeResult(result));
   };
   return {
+    onUnrequestedResult(handler) {
+      unrequestedHandler = handler;
+      try {
+        bridge.ready();
+      } catch {
+        return;
+      }
+    },
     exportBackup(name, content) {
       sequence += 1;
       const requestId = String(sequence);
@@ -154,7 +177,7 @@ export function createBridgeBackupIO(bridge, scope) {
         } catch {
           accepted = false;
         }
-        if (!accepted && pending.delete(requestId)) resolve({ status: 'error', name: null });
+        if (!accepted && pending.delete(requestId)) resolve(normalizeResult({ status: 'error' }));
       });
     },
   };

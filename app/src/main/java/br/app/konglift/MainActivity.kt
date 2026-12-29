@@ -15,21 +15,31 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
-private const val DEFAULT_ACCEPT_TYPE = "text/html"
 private const val BACK_SCRIPT =
     "typeof window.handleAndroidBack === 'function' && window.handleAndroidBack() === true"
 
 class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private lateinit var resultDelivery: ResultDelivery
+    private lateinit var exportCoordinator: BackupExportCoordinator<Uri>
 
     private val openDocument =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             deliverChosenFile(uri)
+        }
+
+    private val createDocument =
+        registerForActivityResult(ActivityResultContracts.CreateDocument(BACKUP_MIME_TYPE)) { uri ->
+            exportCoordinator.onDocumentChosen(uri)
         }
 
     private val backCallback =
@@ -50,6 +60,15 @@ class MainActivity : ComponentActivity() {
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
+        resultDelivery = ResultDelivery { script -> webView.post { webView.evaluateJavascript(script, null) } }
+        exportCoordinator =
+            BackupExportCoordinator(
+                mainExecutor = ContextCompat.getMainExecutor(this),
+                ioExecutor = ioExecutor,
+                documents = ContentResolverDocuments(contentResolver),
+                delivery = resultDelivery,
+                launchPicker = { name -> createDocument.launch(name) },
+            )
         webView = createWebView()
         setContentView(createContainer(webView))
         onBackPressedDispatcher.addCallback(this, backCallback)
@@ -58,6 +77,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         deliverChosenFile(null)
+        resultDelivery.close()
+        ioExecutor.shutdown()
         webView.destroy()
         super.onDestroy()
     }
@@ -81,6 +102,7 @@ class MainActivity : ComponentActivity() {
             webViewClient = AppWebViewClient(assetLoader, onRendererGone = ::recreate)
             webChromeClient = FileChooserClient()
             addJavascriptInterface(AndroidStorageBridge(FileStateStore(filesDir)), AndroidStorageBridge.JS_NAME)
+            addJavascriptInterface(AndroidBackupBridge(exportCoordinator), AndroidBackupBridge.JS_NAME)
         }
 
     private fun createContainer(content: WebView): FrameLayout =
@@ -114,9 +136,8 @@ class MainActivity : ComponentActivity() {
         ): Boolean {
             deliverChosenFile(null)
             pendingFileCallback = filePathCallback
-            val acceptTypes = fileChooserParams.acceptTypes.filter { it.isNotBlank() }.ifEmpty { listOf(DEFAULT_ACCEPT_TYPE) }
             try {
-                openDocument.launch(acceptTypes.toTypedArray())
+                openDocument.launch(FilePickerTypes.mimeTypesFor(fileChooserParams.acceptTypes))
             } catch (error: ActivityNotFoundException) {
                 deliverChosenFile(null)
             }

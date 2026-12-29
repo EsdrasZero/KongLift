@@ -115,7 +115,7 @@ export function bootApp({
     storage,
     now: () => clock.now(),
     digest: (bytes) => webcrypto.subtle.digest('SHA-256', bytes),
-    backupIO,
+    backupIO: typeof backupIO === 'function' ? backupIO(window) : backupIO,
   });
   const loaded = app.start();
   return {

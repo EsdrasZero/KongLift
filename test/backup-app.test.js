@@ -459,3 +459,72 @@ test('desfazer: falha ao ler a cópia esconde a opção', async () => {
   assert.equal(undoButton(env.document), null);
   env.window.close();
 });
+
+test('ponte Android: falha de gravação com arquivo vazio remanescente avisa para apagá-lo', async () => {
+  const backupIO = createFakeBackupIO(() => ({ status: 'error', name: 'konglift-backup (1).json', reason: 'write-failed', emptyFileRemoved: false }));
+  const env = await bootWithHistory({ backupIO });
+  await exportFrom(env);
+  assert.match(
+    noticeText(env.document),
+    /Não foi possível gravar o arquivo de backup\. O arquivo vazio “konglift-backup \(1\)\.json” pode ter ficado na pasta escolhida: apague-o manualmente\./,
+  );
+  backupIO.result = () => ({ status: 'error', name: 'x.json', reason: 'write-failed', emptyFileRemoved: true });
+  exportButton(env.document).click();
+  await waitFor(() => /^Não foi possível gravar o arquivo de backup\.×$/.test(noticeText(env.document)));
+  env.window.close();
+});
+
+test('ponte Android: falha ao sobrescrever arquivo existente não o apaga e avisa que pode estar incompleto', async () => {
+  const backupIO = createFakeBackupIO(() => ({
+    status: 'error',
+    name: 'konglift-backup-2026-12-01.json',
+    reason: 'write-failed',
+    emptyFileRemoved: null,
+    existingFileKept: true,
+  }));
+  const env = await bootWithHistory({ backupIO });
+  await exportFrom(env);
+  assert.match(
+    noticeText(env.document),
+    /Não foi possível gravar o arquivo de backup\. O arquivo “konglift-backup-2026-12-01\.json” já tinha conteúdo ou seu tamanho não pôde ser confirmado, por isso não foi apagado: ele pode estar incompleto\./,
+  );
+  env.window.close();
+});
+
+test('ponte Android: exportação interrompida pelo encerramento do processo é informada ao abrir o app', async () => {
+  const { createBridgeBackupIO } = await import('../app/src/main/assets/backup.js');
+  for (const [emptyFileRemoved, expected] of [
+    [true, /interrompida antes de o backup ser gravado\. O arquivo vazio foi apagado\. Exporte o backup de novo\./],
+    [false, /interrompida antes de o backup ser gravado\. O arquivo vazio “konglift-backup-2026-12-29\.json” pode ter ficado na pasta escolhida: apague-o manualmente\. Exporte/],
+    [null, /interrompida antes de o backup ser gravado\. O arquivo “konglift-backup-2026-12-29\.json” já existia e não foi alterado pelo app\. Exporte o backup de novo\./],
+  ]) {
+    const queued = [
+      {
+        requestId: null,
+        status: 'error',
+        reason: 'interrupted',
+        name: 'konglift-backup-2026-12-29.json',
+        emptyFileRemoved,
+        existingFileKept: emptyFileRemoved === null,
+      },
+    ];
+    let readyCalls = 0;
+    const env = bootApp({
+      backupIO: (window) =>
+        createBridgeBackupIO(
+          {
+            ready() {
+              readyCalls += 1;
+              queued.splice(0).forEach((result) => window.onAndroidBackupResult(result));
+            },
+            exportBackup: () => false,
+          },
+          window,
+        ),
+    });
+    assert.equal(readyCalls, 1);
+    assert.match(noticeText(env.document), expected);
+    assert.equal(env.document.getElementById('notice').getAttribute('role'), 'alert');
+    env.window.close();
+  }
+});
