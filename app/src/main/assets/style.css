@@ -304,6 +304,15 @@ ul { list-style: none; margin: 0; padding: 0; }
 .action-bar .btn { display: block; max-width: 688px; margin: 0 auto; }
 .typing .action-bar { display: none; }
 
+@media (min-width: 560px) {
+  .set-confirm { flex: 0 0 auto; }
+}
+
+@media (max-height: 360px) {
+  .typing .topbar { display: none; }
+  .typing .set-entry { scroll-margin: 8px 0; }
+}
+
 .finished { text-align: center; display: flex; flex-direction: column; gap: 8px; align-items: center; }
 
 .finished-check {

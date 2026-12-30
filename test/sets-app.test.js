@@ -411,3 +411,54 @@ test('enquanto digita uma série a barra "Finalizar treino" some e a linha em ed
   assert.equal(env.document.body.classList.contains('typing'), false);
   env.window.close();
 });
+
+function resizeViewport(window, width, height) {
+  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
+  Object.defineProperty(window, 'innerHeight', { value: height, configurable: true });
+  window.dispatchEvent(new window.Event('resize'));
+}
+
+test('fechar o teclado (a área visível volta a crescer) tira o foco do campo e devolve a barra "Finalizar treino"', async () => {
+  const env = await bootOnWorkout(1);
+  resizeViewport(env.window, 412, 840);
+  openSets(env.document, 0);
+  const load = field(env.document, 0, 'load');
+  load.focus();
+  load.value = '42,5';
+  resizeViewport(env.window, 412, 530);
+  assert.equal(env.document.activeElement, load, 'abrir o teclado mantém o foco');
+  assert.ok(env.document.body.classList.contains('typing'));
+  resizeViewport(env.window, 412, 840);
+  assert.notEqual(env.document.activeElement, load);
+  assert.equal(env.document.body.classList.contains('typing'), false);
+  assert.equal(load.value, '42,5', 'o que foi digitado continua no campo');
+  assert.equal(savedRows(env.document, 0).length, 0, 'nada é confirmado sozinho');
+  env.window.close();
+});
+
+test('girar a tela ou mudanças pequenas de altura não tiram o foco do campo', async () => {
+  const env = await bootOnWorkout(1);
+  resizeViewport(env.window, 412, 530);
+  openSets(env.document, 0);
+  const load = field(env.document, 0, 'load');
+  load.focus();
+  resizeViewport(env.window, 865, 126);
+  resizeViewport(env.window, 412, 530);
+  assert.equal(env.document.activeElement, load, 'mudança de largura é rotação, não teclado fechando');
+  resizeViewport(env.window, 412, 600);
+  assert.equal(env.document.activeElement, load, 'faixa de sugestões do teclado não conta como fechar');
+  assert.ok(env.document.body.classList.contains('typing'));
+  env.window.close();
+});
+
+test('em paisagem com teclado: Confirmar fica na mesma linha dos campos e a barra superior some enquanto digita', () => {
+  const css = readFileSync(new URL('../app/src/main/assets/style.css', import.meta.url), 'utf8');
+  const block = (query) => {
+    const start = css.indexOf(`@media (${query}) {`);
+    assert.ok(start >= 0, `@media (${query}) ausente`);
+    return css.slice(start, css.indexOf('\n}', start));
+  };
+  assert.match(block('min-width: 560px'), /\.set-confirm \{ flex: 0 0 auto; \}/);
+  assert.match(block('max-height: 360px'), /\.typing \.topbar \{ display: none; \}/);
+  assert.match(block('max-height: 360px'), /\.typing \.set-entry \{ scroll-margin: 8px 0; \}/);
+});

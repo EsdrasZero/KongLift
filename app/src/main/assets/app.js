@@ -39,6 +39,7 @@ import {
 } from './backup.js';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const KEYBOARD_CLOSE_DELTA = 120;
 const INFO_NOTICE_MS = 6000;
 
 const longDate = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -1250,8 +1251,20 @@ export function createApp({
     root.addEventListener('focusout', (event) => {
       if (isSetInput(event.target)) doc.body.classList.remove('typing');
     });
-    win.addEventListener('resize', keepEntryVisible);
-    win.visualViewport?.addEventListener('resize', keepEntryVisible);
+    let viewport = viewportSize();
+    const onViewportResize = () => {
+      const previous = viewport;
+      viewport = viewportSize();
+      const keyboardClosed = viewport.width === previous.width && viewport.height - previous.height >= KEYBOARD_CLOSE_DELTA;
+      if (keyboardClosed && isSetInput(doc.activeElement)) doc.activeElement.blur();
+      else keepEntryVisible();
+    };
+    win.addEventListener('resize', onViewportResize);
+    win.visualViewport?.addEventListener('resize', onViewportResize);
+  }
+
+  function viewportSize() {
+    return { width: Math.round(win.innerWidth), height: Math.round(win.visualViewport?.height ?? win.innerHeight) };
   }
 
   function keepEntryVisible() {
