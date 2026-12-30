@@ -88,7 +88,8 @@ A partir da versão 1.2.0, o botão **Backup** da tela inicial abre a tela de ba
 O arquivo contém tudo: plano, ciclo de semanas, histórico e o treino em andamento. O app continua sem pedir permissão de
 armazenamento: ele só grava no lugar que você escolheu.
 
-Se você escolher um arquivo que já existe, o Android o substitui. Se a gravação falhar, o app não apaga um arquivo que já
+Se você escolher um arquivo que já existe, o Android o substitui ou, em alguns aparelhos (como os com HyperOS), cria
+outro com “(1)” no nome. Se a gravação falhar, o app não apaga um arquivo que já
 tinha conteúdo e avisa que ele pode estar incompleto; ele só remove o arquivo que acabou de criar se ainda estiver vazio.
 
 ### Onde guardar
@@ -105,7 +106,8 @@ tinha conteúdo e avisa que ele pode estar incompleto; ele só remove o arquivo 
 
 1. Toque em **Backup** e depois em **Restaurar backup**.
 2. Escolha o arquivo `.json`. Todos os arquivos aparecem para seleção; o app confere o conteúdo e recusa, com uma mensagem
-   específica, o que não for um backup válido do KongLift, sem alterar nada.
+   específica, o que não for um backup válido do KongLift, sem alterar nada. Um arquivo vazio (0 bytes) tem aviso
+   próprio: a cópia ou o download dele falhou, e é preciso usar outra cópia.
 3. O app mostra os dados de hoje e os do backup (nome do plano, número de sessões e data da exportação). Confirme em
    **Substituir dados**.
 

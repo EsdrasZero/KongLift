@@ -163,6 +163,11 @@ File access is disabled, navigation to other origins is blocked and the page run
   SHA-256 of the compact JSON of its part. Format 1 (from 1.1.0) is still accepted. In the app, export goes through the
   `AndroidBackup` bridge: the system "create document" picker, writing off the main thread and the result sent back to
   the page; in a browser it is a regular download. Restore uses the page's file input.
+- Files chosen for restore or plan import are first copied, through the system content resolver and up to 10 MB + 1
+  byte, to a private cache folder, and the page reads that copy through a non-exported `FileProvider`. Some file
+  managers (seen on HyperOS) report the size of a downloaded file as 0, and the WebView then reads nothing; the copy
+  makes the page get the real bytes. The page releases the copy through the `AndroidFiles` bridge right after reading
+  it; leftovers are deleted at the next pick and at app start.
 - `updates.js` shows the installed version and opens the releases page through the `AndroidUpdates` bridge, whose
   methods take no arguments.
 - Versions of AGP, Kotlin and libraries are pinned in `gradle/libs.versions.toml`.
@@ -186,7 +191,7 @@ sdk.dir=/path/to/Android/Sdk
 ```bash
 npm ci                                  # installs jsdom, the only (dev) dependency
 npm test                                # parser, state, cycle, storage, backup, app flows, assets, docs
-./gradlew :app:testDebugUnitTest        # JVM tests: file store and safety copies, JSON envelope, export, picker types
+./gradlew :app:testDebugUnitTest        # JVM tests: file store and safety copies, JSON envelope, export, picker types, picked-file copy
 ./gradlew :app:assembleDebug :app:lintDebug
 npm run validar -- path/to/plan.html    # validates a plan with the app's own parser
 npm run serve                           # runs the web app at http://127.0.0.1:8080 (uses localStorage)

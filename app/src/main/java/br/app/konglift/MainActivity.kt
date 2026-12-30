@@ -13,16 +13,19 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -35,10 +38,11 @@ class MainActivity : ComponentActivity() {
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private lateinit var resultDelivery: ResultDelivery
     private lateinit var exportCoordinator: BackupExportCoordinator<Uri>
+    private lateinit var pickedFiles: PickedFileCopier
 
     private val openDocument =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            deliverChosenFile(uri)
+            if (uri == null) deliverChosenFile(null) else copyChosenFile(uri)
         }
 
     private val createDocument =
@@ -64,6 +68,8 @@ class MainActivity : ComponentActivity() {
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
+        pickedFiles = PickedFileCopier(File(cacheDir, PICKED_DIR))
+        ioExecutor.execute { pickedFiles.clear() }
         resultDelivery = ResultDelivery { script -> webView.post { webView.evaluateJavascript(script, null) } }
         exportCoordinator =
             BackupExportCoordinator(
@@ -108,6 +114,7 @@ class MainActivity : ComponentActivity() {
             addJavascriptInterface(AndroidStorageBridge(FileStateStore(filesDir)), AndroidStorageBridge.JS_NAME)
             addJavascriptInterface(AndroidBackupBridge(exportCoordinator), AndroidBackupBridge.JS_NAME)
             addJavascriptInterface(AndroidUpdatesBridge(installedVersionName(), ::openInBrowser), AndroidUpdatesBridge.JS_NAME)
+            addJavascriptInterface(AndroidFilesBridge(::releasePickedFiles), AndroidFilesBridge.JS_NAME)
         }
 
     private fun installedVersionName(): String =
@@ -150,6 +157,26 @@ class MainActivity : ComponentActivity() {
         backCallback.isEnabled = false
         onBackPressedDispatcher.onBackPressed()
         backCallback.isEnabled = true
+    }
+
+    private fun releasePickedFiles() {
+        runCatching { ioExecutor.execute { pickedFiles.clear() } }
+    }
+
+    private fun copyChosenFile(source: Uri) {
+        val callback = pendingFileCallback ?: return
+        ioExecutor.execute {
+            val copy =
+                runCatching {
+                    val file = pickedFiles.copy(ContentResolverPickedSource(contentResolver, source))
+                    FileProvider.getUriForFile(this, "$packageName.$PICKED_DIR", file)
+                }.getOrNull()
+            runOnUiThread {
+                if (pendingFileCallback !== callback) return@runOnUiThread
+                deliverChosenFile(copy)
+                if (copy == null) Toast.makeText(this, R.string.picked_file_unreadable, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun deliverChosenFile(uri: Uri?) {

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">KongLift</string>
+    <string name="picked_file_unreadable">Não foi possível ler o arquivo escolhido. Nenhum dado foi alterado.</string>
 </resources>

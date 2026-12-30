@@ -79,6 +79,7 @@ function describeError(error) {
   if (error instanceof PlanFormatError) return error.message;
   if (['BackupFormatError', 'SafetyCopyError', 'StorageLimitError', 'StorageWriteError'].includes(error?.name)) return error.message;
   if (error?.name === 'QuotaExceededError') return 'Sem espaço para salvar os dados no aparelho.';
+  if (error?.name === 'NotReadableError') return 'Não foi possível ler o arquivo escolhido.';
   return 'Não foi possível salvar os dados.';
 }
 
@@ -1148,10 +1149,8 @@ export function createApp({
     try {
       let backup;
       try {
-        if (file.size > MAX_BACKUP_BYTES) {
-          throw new BackupFormatError('O arquivo tem mais de 10 MB e não pode ser um backup do KongLift.');
-        }
-        backup = await readBackup(await file.arrayBuffer(), digest);
+        const tooLarge = () => new BackupFormatError('O arquivo tem mais de 10 MB e não pode ser um backup do KongLift.');
+        backup = await readBackup(await readChosenFile(file, MAX_BACKUP_BYTES, tooLarge), digest);
       } catch (error) {
         fail(error);
         return;
@@ -1169,6 +1168,15 @@ export function createApp({
       });
     } finally {
       backupBusy = false;
+    }
+  }
+
+  async function readChosenFile(file, maxBytes, tooLarge) {
+    try {
+      if (file.size > maxBytes) throw tooLarge();
+      return await file.arrayBuffer();
+    } finally {
+      win.AndroidFiles?.releasePickedFiles();
     }
   }
 
@@ -1195,8 +1203,10 @@ export function createApp({
     hideNotice();
     let plan;
     try {
-      if (file.size > MAX_FILE_BYTES) throw new PlanFormatError('Arquivo maior que 2 MB.');
-      const bytes = await file.arrayBuffer();
+      const tooLarge = () => new PlanFormatError('Arquivo maior que 2 MB.');
+      const bytes = await readChosenFile(file, MAX_FILE_BYTES, tooLarge);
+      if (bytes.byteLength === 0) throw new PlanFormatError('O arquivo está vazio (0 bytes) e não contém um plano.');
+      if (bytes.byteLength > MAX_FILE_BYTES) throw tooLarge();
       const hash = toHex(await digest(bytes));
       const current = activePlan(state);
       const samePlan = current?.sourceHash === hash;

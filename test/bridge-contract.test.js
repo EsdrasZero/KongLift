@@ -83,3 +83,23 @@ test('manifesto continua sem permissões de uso', () => {
   assert.ok(declared.every((entry) => /tools:node="remove"/.test(entry)), declared.join('\n'));
   assert.doesNotMatch(manifest, /<queries/);
 });
+
+test('arquivo escolhido: cópia privada servida por FileProvider não exportado e liberada pelo JS', () => {
+  const bridge = kotlin('PickedFiles.kt');
+  assert.equal(jsName(bridge), 'AndroidFiles');
+  assert.deepEqual(exposed(bridge), ['releasePickedFiles']);
+  assert.match(asset('app.js'), /win\.AndroidFiles\?\.releasePickedFiles\(\)/);
+  assert.match(bridge, /const val PICKED_COPY_LIMIT: Long = MAX_BACKUP_BYTES \+ 1L/);
+  const activity = kotlin('MainActivity.kt');
+  assert.match(activity, /addJavascriptInterface\(AndroidFilesBridge\(::releasePickedFiles\), AndroidFilesBridge\.JS_NAME\)/);
+  assert.match(activity, /FileProvider\.getUriForFile\(this, "\$packageName\.\$PICKED_DIR", file\)/);
+  assert.match(activity, /if \(uri == null\) deliverChosenFile\(null\) else copyChosenFile\(uri\)/);
+  const manifest = readFileSync(new URL('../app/src/main/AndroidManifest.xml', import.meta.url), 'utf8');
+  const provider = /<provider[\s\S]*?<\/provider>/.exec(manifest)[0];
+  assert.match(provider, /android:authorities="\$\{applicationId\}\.picked"/);
+  assert.match(provider, /android:exported="false"/);
+  assert.equal([...manifest.matchAll(/<provider/g)].length, 1);
+  const paths = readFileSync(new URL('../app/src/main/res/xml/picked_files.xml', import.meta.url), 'utf8');
+  assert.match(paths, /<cache-path name="picked" path="picked\/" \/>/);
+  assert.equal([...paths.matchAll(/-path /g)].length, 1);
+});

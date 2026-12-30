@@ -125,6 +125,11 @@ export async function readBackup(bytes, digest) {
   if (bytes.byteLength > MAX_BACKUP_BYTES) {
     throw new BackupFormatError('O arquivo tem mais de 10 MB e não pode ser um backup do KongLift.');
   }
+  if (bytes.byteLength === 0) {
+    throw new BackupFormatError(
+      'O arquivo está vazio (0 bytes) e não contém um backup. Se ele foi copiado ou baixado de outro lugar, a cópia pode ter falhado.',
+    );
+  }
   let envelope;
   try {
     envelope = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
