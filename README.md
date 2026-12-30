@@ -70,7 +70,7 @@ The "Backup" button on the home screen opens a screen with three actions.
   name, number of sessions, export date), replaces **all** current data. It is all-or-nothing: a file that is not JSON,
   is not a KongLift backup, was truncated or altered (its SHA-256 does not match), is larger than 10 MB, has an unknown
   backup format or comes from a newer version of the app is rejected with a specific message, and nothing changes.
-  Backups made by 1.1.0 are accepted and migrated first.
+  Backups in format 1, made by the 1.1.0 test build, are accepted and migrated first.
 - **Desfazer última restauração** appears only when there is a safety copy. Before every replacement the app keeps a
   copy of the current data in its private storage (the three most recent are kept), so a restore can be undone; undoing
   also keeps a copy first, so it can be undone too.
@@ -102,7 +102,8 @@ The home screen shows the installed version and a "Verificar atualizações" but
 `https://github.com/EsdrasZero/KongLift/releases/latest` in your browser. The address is fixed in the app's native code;
 the app itself still has no Internet permission and does not check anything in the background.
 
-To update: export a backup (from 1.1.0 on), download the new APK, open it and tap "Atualizar". **Never uninstall the old
+To update: export a backup if your version has the Backup screen (1.0.0 does not), download the new APK, open it
+and tap "Atualizar". **Never uninstall the old
 version first: uninstalling deletes your data.** You can update directly from any earlier version (for example 1.0.0
 straight to 1.2.0); your plan, cycle, session in progress and history are migrated. Sessions recorded before 1.2.0 have
 no loads and are shown that way.
@@ -159,7 +160,7 @@ File access is disabled, navigation to other origins is blocked and the page run
   `files/state.pre-restore.<timestamp>.json`.
 - `backup.js` builds and validates the backup. Format 2 has a readable header (`app`, `backupFormat`, `appVersion`,
   `schemaVersion`, `exportedAt`, `stateSha256`, `historySha256`) and a compact body (`state`, `history`); each hash is the
-  SHA-256 of the compact JSON of its part. Format 1 (1.1.0) is still accepted. In the app, export goes through the
+  SHA-256 of the compact JSON of its part. Format 1 (from 1.1.0) is still accepted. In the app, export goes through the
   `AndroidBackup` bridge: the system "create document" picker, writing off the main thread and the result sent back to
   the page; in a browser it is a regular download. Restore uses the page's file input.
 - `updates.js` shows the installed version and opens the releases page through the `AndroidUpdates` bridge, whose
@@ -209,10 +210,12 @@ adb exec-out run-as br.app.konglift cat files/state.json   # debug builds only
 Release checklist:
 
 - [ ] **Same certificate**: SHA-256 `0aa5a8ca632ed43a2550451feb79399413346353f2f61f32cbc53ebe36683e0d` (step 3).
-- [ ] **`versionCode` greater** than every published version (`test/version.test.js` lists them).
-- [ ] **Migration tested from all published versions**: `test/fixtures/compat/` has one state fixture per published
-      version and `npm test` migrates each one straight to the current schema. After publishing, add the new version's
-      fixture (from schema 3 on, the state and its history file) and its `versionCode`; never remove an old fixture.
+- [ ] **`versionCode` greater** than that of every APK ever built for installation, published or not
+      (`test/version.test.js` lists them). Version 1.1.0 (versionCode 2) was built for testing and never published.
+- [ ] **Migration tested from all previous versions**: `test/fixtures/compat/` has one state fixture per version listed
+      in `test/version.test.js`, published or not, and `npm test` migrates each one straight to the current schema. After
+      publishing, add the new version's fixture (from schema 3 on, the state and its history file) and its `versionCode`;
+      never remove an old fixture.
 - [ ] **Two assets** in the Release: the APK and the sample plan (see below).
 
 Release builds are not debuggable, not minified, and are signed with the local debug key (`~/.android/debug.keystore`,

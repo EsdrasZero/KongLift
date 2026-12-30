@@ -15,8 +15,8 @@ import { SCHEMA_VERSION, activePlan, findSchemaProblem } from '../app/src/main/a
 import { createFakeBridge, readBackupV1 } from './helpers.js';
 
 const COMPAT_DIR = new URL('./fixtures/compat/', import.meta.url);
-const PUBLISHED_STATE_FIXTURES = ['estado_1.0.0.json', 'estado_1.1.0.json'];
-const PUBLISHED_BACKUP_FIXTURES = ['backup_1.1.0.json'];
+const STATE_FIXTURES = ['estado_1.0.0.json', 'estado_1.1.0.json'];
+const BACKUP_FIXTURES = ['backup_1.1.0.json'];
 const readCompat = (name) => readFileSync(new URL(name, COMPAT_DIR), 'utf8');
 const freshLocalStorage = () => new JSDOM('', { url: 'http://localhost/' }).window.localStorage;
 const digest = (bytes) => webcrypto.subtle.digest('SHA-256', bytes);
@@ -59,12 +59,12 @@ function assertNoLoss(legacy, model) {
   });
 }
 
-test('toda versão publicada tem fixture de estado e nenhuma foi removida', () => {
+test('toda versão instalável (publicada ou só de teste) tem fixture e nenhuma foi removida', () => {
   const present = readdirSync(COMPAT_DIR);
-  for (const name of [...PUBLISHED_STATE_FIXTURES, ...PUBLISHED_BACKUP_FIXTURES]) assert.ok(present.includes(name), name);
+  for (const name of [...STATE_FIXTURES, ...BACKUP_FIXTURES]) assert.ok(present.includes(name), name);
 });
 
-for (const name of PUBLISHED_STATE_FIXTURES) {
+for (const name of STATE_FIXTURES) {
   test(`${name}: migra direto para o esquema atual sem perda, grava e relê igual`, () => {
     const raw = readCompat(name);
     const legacy = JSON.parse(raw);
@@ -105,8 +105,8 @@ test('estado em esquema v1 migra direto para o atual sem perda', () => {
   assertNoLoss(legacy, loaded.state);
 });
 
-for (const name of PUBLISHED_BACKUP_FIXTURES) {
-  test(`${name}: backup publicado restaura sem perda`, async () => {
+for (const name of BACKUP_FIXTURES) {
+  test(`${name}: backup da versão anterior restaura sem perda`, async () => {
     const raw = readCompat(name);
     const { state } = await readBackup(new TextEncoder().encode(raw), digest);
     assertNoLoss(JSON.parse(raw).state, state);

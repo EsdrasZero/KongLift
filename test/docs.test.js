@@ -239,7 +239,7 @@ test('documentação das cargas e da atualização confere com a interface', () 
 test('README traz o checklist de release e as limitações da 1.2.0', () => {
   const readme = read('README.md');
   const checklist = readme.split('Release checklist:')[1].split('Release builds are not debuggable')[0];
-  for (const item of ['**Same certificate**', '**`versionCode` greater**', '**Migration tested from all published versions**', '**Two assets**']) {
+  for (const item of ['**Same certificate**', '**`versionCode` greater**', '**Migration tested from all previous versions**', '**Two assets**']) {
     assert.ok(checklist.includes(`- [ ] ${item}`), item);
   }
   assert.ok(checklist.includes('0aa5a8ca632ed43a2550451feb79399413346353f2f61f32cbc53ebe36683e0d'));

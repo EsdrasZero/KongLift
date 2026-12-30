@@ -76,7 +76,7 @@ No **Histórico**, toque num treino para ver os exercícios, as séries, as carg
 
 ## 6. Fazer backup dos dados
 
-A partir da versão 1.1.0, o botão **Backup** da tela inicial abre a tela de backup.
+A partir da versão 1.2.0, o botão **Backup** da tela inicial abre a tela de backup.
 
 ### Exportar
 
@@ -132,7 +132,8 @@ A restauração não é oferecida na própria tela de erro.
 
 Quando sair uma versão nova, siga estes passos:
 
-1. **Exporte um backup** (a partir da versão 1.1.0): **Backup → Exportar backup**. É só por precaução.
+1. **Exporte um backup**, se a sua versão já tiver o botão **Backup** (a 1.0.0 não tem): **Backup → Exportar backup**.
+   É só por precaução.
 2. **Baixe o APK novo.** Na tela inicial do app, toque em **Verificar atualizações**: o navegador abre a página de
    versões do KongLift. Baixe o arquivo `KongLift-<versão>.apk` da versão mais recente.
 3. **Abra o arquivo baixado** pelo navegador ou pelo gerenciador de arquivos.
