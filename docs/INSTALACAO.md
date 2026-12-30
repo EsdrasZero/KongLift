@@ -4,7 +4,10 @@ Guia para quem recebeu o APK do KongLift e quer instalá-lo num celular Android.
 
 ## Antes de começar
 
-- O KongLift funciona em **Android 8.0 ou superior**.
+- O KongLift funciona em **Android 8.0 ou superior**, com o **WebView do Android 92 ou superior** (o componente
+  "Android System WebView", ou o Chrome nos aparelhos que o usam no lugar dele). Com um WebView mais antigo o app abre,
+  mas não consegue importar o plano: aparece "Não foi possível salvar os dados" e nada é alterado. Nesse caso, atualize
+  o "Android System WebView" pela Play Store e tente de novo.
 - O app não pede nenhuma permissão, não usa internet e guarda os dados só no aparelho.
 - Ele não está na Google Play: a instalação é feita a partir do arquivo APK.
 

@@ -18,7 +18,10 @@ Brazilian Portuguese.
 ## Download
 
 Get `KongLift-<version>.apk` from the [Releases page](https://github.com/EsdrasZero/KongLift/releases).
-Each release lists the SHA-256 of the APK. The app needs Android 8.0 (API 26) or later.
+Each release lists the SHA-256 of the APK. The app needs Android 8.0 (API 26) or later and Android System WebView
+(or Chrome, on phones that use it as the WebView) version 92 or later. With an older WebView the app opens but cannot
+import a plan: it shows "Não foi possível salvar os dados" and changes nothing. Update "Android System WebView" in the
+Play Store if that happens.
 
 ## Install
 
@@ -134,6 +137,8 @@ no loads and are shown that way.
 - The guidance sections of the HTML (warm-up, rest times, notes) are not shown in the app, only workouts, exercises and
   the week cycle.
 - Landscape works, but the usable height is small.
+- Requires Android System WebView 92 or later (the app uses `Array.prototype.at`). Phones whose WebView was never
+  updated, such as Android 12 images with WebView 91, cannot import a plan; the app does not detect this yet.
 - If Android kills the app while the file picker is open, the selection is lost and you need to import again.
 - Release builds are signed with a debug certificate (see [Releasing](#releasing)), so the APK cannot be published on
   Google Play.

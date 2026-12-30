@@ -247,3 +247,9 @@ test('README traz o checklist de release e as limitações da 1.2.0', () => {
   assert.match(limitations, /Renaming an exercise in the plan splits its\s+history/);
   assert.match(limitations, /Finished sessions cannot be corrected yet/);
 });
+
+test('requisito de WebView 92 documentado no README e no guia de instalação', () => {
+  assert.match(read('README.md'), /Android System WebView\s+\(or Chrome, on phones that use it as the WebView\) version 92 or later/);
+  assert.match(read('README.md'), /Requires Android System WebView 92 or later \(the app uses `Array\.prototype\.at`\)/);
+  assert.match(read('docs/INSTALACAO.md'), /\*\*WebView do Android 92 ou superior\*\*/);
+});
