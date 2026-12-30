@@ -227,6 +227,9 @@ Release checklist:
       publishing, add the new version's fixture (from schema 3 on, the state and its history file) and its `versionCode`;
       never remove an old fixture.
 - [ ] **Two assets** in the Release: the APK and the sample plan (see below).
+- [ ] **New Release**: create it with "Draft a new release" on the Releases page, choosing the new tag; never edit the
+      previous version's Release. Editing replaces it: the 1.0.0 Release was turned into the 1.2.0 one this way, and the
+      1.0.0 APK is no longer published (its tag `v1.0.0` still exists).
 
 Release builds are not debuggable, not minified, and are signed with the local debug key (`~/.android/debug.keystore`,
 `signingConfig` debug). The project has no release keystore of its own.
